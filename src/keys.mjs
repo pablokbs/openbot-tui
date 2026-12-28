@@ -12,6 +12,35 @@ function withModifier(name, modifier) {
   return `${modifier}+${name}`;
 }
 
+/**
+ * Decode a key codepoint with an optional modifier name. Shared by the Kitty
+ * keyboard protocol (CSI codepoint;mods u) and xterm modifyOtherKeys
+ * (CSI 27;mods;code ~), which encode the same information.
+ */
+function decodeCodepointKey(codepoint, modifierKey) {
+  if (!Number.isFinite(codepoint) || codepoint <= 0) return undefined;
+  if (codepoint === 9) return { name: withModifier("tab", modifierKey) };
+  if (codepoint === 13) return { name: withModifier("enter", modifierKey) };
+  if (codepoint === 27) return { name: withModifier("escape", modifierKey) };
+  if (codepoint === 127) return { name: withModifier("backspace", modifierKey) };
+  if (codepoint < 32) return undefined;
+  const char = String.fromCodePoint(codepoint);
+  const lower = char.toLocaleLowerCase();
+  const modifier = modifierKey ?? "";
+  const hasCtrl = /(^|\+)ctrl(\+|$)/u.test(modifier);
+  const hasAlt = /(^|\+)alt(\+|$)/u.test(modifier);
+  const hasShift = /(^|\+)shift(\+|$)/u.test(modifier);
+  if (hasCtrl && /^[a-z]$/u.test(lower)) return { name: `ctrl+${lower}` };
+  if (hasAlt) {
+    if (hasShift) return undefined;
+    if (/^[a-z]$/u.test(lower)) return { name: `alt+${lower}` };
+    return { name: "alt+char", ch: char };
+  }
+  // With any other modifier (shift, or a lone ctrl on a non-letter) the app
+  // only needs the character itself.
+  return { name: "char", ch: hasShift ? char.toLocaleUpperCase() : char };
+}
+
 export class KeyParser {
   constructor() {
     this.buffer = "";
@@ -162,15 +191,11 @@ export class KeyParser {
     const modifierKey = parts.length > 1 ? MODIFIERS[Number(parts[1])] : "";
     if (final === "u") {
       // Kitty keyboard protocol: CSI codepoint;modifiers u
-      const codepoint = Number(parts[0]);
-      if (codepoint === 13) return { name: withModifier("enter", modifierKey) };
-      if (codepoint === 27) return { name: withModifier("escape", modifierKey) };
-      return undefined;
+      return decodeCodepointKey(Number(parts[0]), modifierKey);
     }
     if (final === "~" && parts[0] === "27") {
       // xterm modifyOtherKeys: CSI 27;modifier;code ~
-      if (Number(parts[2]) === 13) return { name: withModifier("enter", modifierKey) };
-      return undefined;
+      return decodeCodepointKey(Number(parts[2]), modifierKey);
     }
     if (final === "~") {
       const name = TILDE_NAMES[Number(parts[0])];

@@ -1256,7 +1256,7 @@ test("an image path pasted or typed in the draft becomes an attachment", async (
   };
   const { app } = makeHarness(t, fake, { api });
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 8]);
-  const route = "/Users/pablo/Library/Application Support/raycast/file-abc.png";
+  const route = "/Users/demo/Library/Application Support/raycast/file-abc.png";
   app.readImageFile = async (path) => {
     assert.equal(path, route);
     return { name: "file-abc.png", mimeType: "image/png", bytes: png, size: png.length };
@@ -1346,3 +1346,27 @@ test("agent waits surface in the view and the transcript", async (t) => {
 function plain(lines) {
   return lines.map((line) => stripAnsi(line));
 }
+
+test("a streaming thinking block renders after messages that arrived during the turn", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  fake.addAgent({ ...AGENT_A, status: "working" });
+  const { app } = makeHarness(t, fake);
+  await app.start();
+  await settle(app);
+  app.serverRows.set("agent-aaaa", [
+    { id: "u1", role: "user", label: "You", text: "mensaje que arranca el turno", createdAt: "2026-12-28T12:00:00Z" },
+    { id: "thinking:t1", kind: "thinking", role: "assistant", label: "Ada", text: "razonando", createdAt: "2026-12-28T12:00:01Z", streaming: true },
+    { id: "u2", role: "user", label: "You", text: "mensaje llegado durante el turno", createdAt: "2026-12-28T12:00:02Z" },
+  ]);
+  const texts = app.view().messages.map((row) => row.text);
+  assert.equal(texts.at(-1), "razonando");
+  // A finished thinking block keeps its chronological place.
+  app.serverRows.set("agent-aaaa", [
+    { id: "u1", role: "user", label: "You", text: "mensaje que arranca el turno", createdAt: "2026-12-28T12:00:00Z" },
+    { id: "thinking:t1", kind: "thinking", role: "assistant", label: "Ada", text: "razonando", createdAt: "2026-12-28T12:00:01Z", streaming: false },
+    { id: "u2", role: "user", label: "You", text: "mensaje llegado durante el turno", createdAt: "2026-12-28T12:00:02Z" },
+  ]);
+  const settled = app.view().messages.map((row) => row.text);
+  assert.equal(settled[1], "razonando");
+});

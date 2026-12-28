@@ -115,7 +115,13 @@ export class RemoteOpenBotApi {
       } catch {
         // ignore
       }
-      const fresh = await this.#reopen();
+      const fresh = await Promise.race([
+        this.#reopen(),
+        new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error("Reconnect timed out.")), 15_000);
+          timer.unref?.();
+        }),
+      ]);
       if (this.#closed) {
         try {
           fresh.session.close();

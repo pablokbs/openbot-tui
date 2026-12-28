@@ -144,3 +144,20 @@ test("parses Shift+Enter from the Kitty protocol and modifyOtherKeys", () => {
   assert.deepEqual(parseAll("\x1b[13u").tokens.map((token) => token.name), ["enter"]);
   assert.deepEqual(parseAll("\x1b[13;5u").tokens.map((token) => token.name), ["ctrl+enter"]);
 });
+
+test("decodes the Kitty protocol for control keys, tab and backspace", () => {
+  assert.deepEqual(parseAll("\x1b[118;5u").tokens.map((token) => token.name), ["ctrl+v"]);
+  assert.deepEqual(parseAll("\x1b[97;5u").tokens.map((token) => token.name), ["ctrl+a"]);
+  assert.deepEqual(parseAll("\x1b[9;2u").tokens.map((token) => token.name), ["shift+tab"]);
+  assert.deepEqual(parseAll("\x1b[9u").tokens.map((token) => token.name), ["tab"]);
+  assert.deepEqual(parseAll("\x1b[127;5u").tokens.map((token) => token.name), ["ctrl+backspace"]);
+  assert.deepEqual(parseAll("\x1b[120;3u").tokens.map((token) => token.name), ["alt+x"]);
+  const shifted = parseAll("\x1b[65;2u").tokens[0];
+  assert.deepEqual(shifted, { name: "char", ch: "A" });
+});
+
+test("decodes modifyOtherKeys for the same key space", () => {
+  assert.deepEqual(parseAll("\x1b[27;5;118~").tokens.map((token) => token.name), ["ctrl+v"]);
+  assert.deepEqual(parseAll("\x1b[27;5;97~").tokens.map((token) => token.name), ["ctrl+a"]);
+  assert.deepEqual(parseAll("\x1b[27;2;13~").tokens.map((token) => token.name), ["shift+enter"]);
+});

@@ -206,6 +206,9 @@ export function runTui(app, { input = process.stdin, output = process.stdout, sy
         // Ignore.
       }
       write(`${RESET}${SHOW_CURSOR}${BRACKETED_PASTE_OFF}${KEY_FLAGS_OFF}${LEAVE_ALT_SCREEN}`);
+      // Quitting must always win: a hanging socket or fetch must not keep the
+      // terminal hostage after the user pressed the quit key.
+      setTimeout(() => process.exit(exitCode), 1500).unref?.();
       resolve(exitCode);
     }
 

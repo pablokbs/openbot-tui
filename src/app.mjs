@@ -608,6 +608,14 @@ export class TerminalApp {
         })
         .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
     }
+    // A streaming thinking block is live activity: pin it to the end of the
+    // transcript even when messages arrived while the turn was running.
+    const settled = [];
+    const live = [];
+    for (const row of rows) {
+      (row.kind === "thinking" && row.streaming ? live : settled).push(row);
+    }
+    rows = [...settled, ...live];
     return rows.slice(-this.config.transcriptLimit);
   }
 
