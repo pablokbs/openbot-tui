@@ -1,0 +1,48 @@
+{
+  "intervalMs": 1000,
+  "layout": "auto",
+  "sidebarWidth": 30,
+  "theme": "default",
+  "color": true,
+  "colors": {
+    "working": "yellow",
+    "ready": "green",
+    "needs-person": "bright-red"
+  },
+  "glyphs": {
+    "ready": "✓",
+    "working": "◐",
+    "queued": "…",
+    "needs-person": "▲"
+  },
+  "labels": {
+    "title": "OpenBot Terminal",
+    "ready": "listo",
+    "working": "trabajando",
+    "queued": "en cola",
+    "needs-person": "espera",
+    "connected": "conectado",
+    "disconnected": "sin conexión"
+  },
+  "osc": {
+    "enabled": true,
+    "app": "openbot",
+    "title": "",
+    "agents": true
+  },
+  "keys": {
+    "nextAgent": "tab",
+    "prevAgent": "shift+tab",
+    "toggleSidebar": "ctrl+b",
+    "quit": "ctrl+c",
+    "quitAlt": "ctrl+q",
+    "scrollUp": "alt+up",
+    "scrollDown": "alt+down",
+    "pageUp": "pageup",
+    "pageDown": "pagedown",
+    "prompts": "ctrl+g",
+    "approvals": "ctrl+a"
+  },
+  "transcriptLimit": 200,
+  "readonly": false
+}

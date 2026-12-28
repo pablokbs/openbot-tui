@@ -1,0 +1,22 @@
+{
+  "name": "openbot-terminal",
+  "version": "0.1.0",
+  "description": "Zero-dependency terminal client for OpenBot with OSC 7501 program status",
+  "type": "module",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "bin": {
+    "openbot-terminal": "./openbot-terminal.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node ./openbot-terminal.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pablokbs/openbot-tui.git"
+  }
+}
