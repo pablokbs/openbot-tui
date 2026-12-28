@@ -6,8 +6,10 @@ import { join } from "node:path";
 import {
   ClipboardError,
   MAX_CLIPBOARD_IMAGE_BYTES,
+  findImagePathTokens,
   makeClipboardImage,
   readClipboardImage,
+  readImageFileFromPath,
   sniffImageMime,
 } from "../src/clipboard.mjs";
 
@@ -162,4 +164,54 @@ test("readClipboardImage reports an empty macOS clipboard", async () => {
     () => readClipboardImage({ env: {}, platform: "darwin", execFileImpl }),
     (error) => error instanceof ClipboardError && error.code === "no_image",
   );
+});
+
+test("readClipboardImage follows a plain text path on the macOS clipboard", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "openbot-clip-text-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "raycast-file.png");
+  await writeFile(file, PNG);
+  const execFileImpl = async (command, args) => {
+    if (command === "pngpaste") throw missing(command);
+    if (args.includes("the clipboard as «class PNGf»")) throw appleFailure();
+    if (args[1]?.startsWith("POSIX path")) throw appleFailure();
+    if (command === "pbpaste") return { stdout: Buffer.from(`${file}\n`, "utf8") };
+    throw appleFailure();
+  };
+  const image = await readClipboardImage({ env: {}, platform: "darwin", execFileImpl });
+  assert.equal(image.mimeType, "image/png");
+  assert.deepEqual(image.bytes, PNG);
+  assert.equal(image.name, "raycast-file.png");
+});
+
+test("findImagePathTokens finds quoted and bare image paths", () => {
+  const tokens = findImagePathTokens(
+    "probando screenshot '/Users/x/Captura de pantalla 2026-12-25 a la(s) 15.57.15.png' y /tmp/b.JPG",
+  );
+  assert.deepEqual(tokens.map((token) => token.path), [
+    "/Users/x/Captura de pantalla 2026-12-25 a la(s) 15.57.15.png",
+    "/tmp/b.JPG",
+  ]);
+  assert.equal(tokens[0].raw, "'/Users/x/Captura de pantalla 2026-12-25 a la(s) 15.57.15.png'");
+  assert.equal(tokens[1].raw, "/tmp/b.JPG");
+  assert.deepEqual(findImagePathTokens("no paths here"), []);
+  assert.deepEqual(findImagePathTokens("solo un nombre.png sin ruta"), []);
+  assert.deepEqual(findImagePathTokens("doc.pdf y nota.txt"), []);
+});
+
+test("readImageFileFromPath expands ~ and rejects missing or non-image files", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "openbot-clip-path-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "fotito.png");
+  await writeFile(file, PNG);
+  const home = () => dir;
+  const image = await readImageFileFromPath("~/fotito.png", { home });
+  assert.equal(image.name, "fotito.png");
+  assert.equal(image.mimeType, "image/png");
+  assert.deepEqual(image.bytes, PNG);
+  assert.equal(await readImageFileFromPath("~/missing.png", { home }), null);
+  assert.equal(await readImageFileFromPath(join(dir, "fotito.png").replace(/\.png$/u, ".txt")), null);
+  await writeFile(join(dir, "note.txt"), "hola");
+  assert.equal(await readImageFileFromPath(join(dir, "note.txt")), null);
+  assert.equal(await readImageFileFromPath("relative/path.png"), null);
 });

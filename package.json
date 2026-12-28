@@ -1,6 +1,6 @@
 {
   "name": "openbot-terminal",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Zero-dependency terminal client for OpenBot with OSC 7501 program status",
   "type": "module",
   "private": true,

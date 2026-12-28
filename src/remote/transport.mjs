@@ -577,6 +577,7 @@ export class TeamSession {
     capabilities = null,
     absent = null,
     debug = () => {},
+    onClosed = null,
   }) {
     this.relay = relay;
     this.hostId = hostId;
@@ -591,6 +592,7 @@ export class TeamSession {
     this.absent = Array.isArray(absent) ? [...absent] : null;
     this.debug = debug;
     this.t = defaultTranslator();
+    this.onClosed = onClosed;
     this.binding = null;
     this.compatibility = null;
     this.events = [];
@@ -984,7 +986,13 @@ export class TeamSession {
 
   #onClose(error) {
     if (this.#closed) return;
-    this.#fail(error ?? new Error("Relay closed."));
+    const reason = error ?? new Error("Relay closed.");
+    this.#fail(reason);
+    try {
+      this.onClosed?.(reason);
+    } catch {
+      // Listener errors must not break the teardown.
+    }
   }
 
   #closeLocal() {

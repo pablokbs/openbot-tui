@@ -576,3 +576,29 @@ test("attachments render under their message and in the input", () => {
   assert.match(text, /⎙ screenshot\.png \(2\.0 KB\)/u);
   assert.match(text, /shot\.png/u);
 });
+
+test("agent waits show as a transcript note and a sidebar detail", () => {
+  const waitsByAgent = new Map([
+    ["agent-1", [{ id: "wait-1", note: "Waiting for Diseñador", requestText: "pasame el número", wokenAt: null }]],
+  ]);
+  const single = plain(
+    renderFrame(
+      makeView({
+        mode: "single",
+        selectedId: "agent-1",
+        waitsByAgent,
+        messages: [{ id: "m1", role: "assistant", label: "Desarrollador", text: "hola" }],
+      }),
+      100,
+      24,
+    ).lines,
+  ).join("\n");
+  assert.match(single, /Waiting for another agent \(1\): Waiting for Diseñador/u);
+
+  const dash = plain(renderFrame(makeView({ waitsByAgent }), 100, 24).lines).join("\n");
+  assert.match(dash, /waiting · 1/u);
+
+  const calm = plain(renderFrame(makeView(), 100, 24).lines).join("\n");
+  assert.doesNotMatch(calm, /waiting · 1/u);
+  assert.doesNotMatch(calm, /Waiting for another agent/u);
+});

@@ -160,6 +160,18 @@ export class KeyParser {
   #csi(params, final) {
     const parts = params.split(";");
     const modifierKey = parts.length > 1 ? MODIFIERS[Number(parts[1])] : "";
+    if (final === "u") {
+      // Kitty keyboard protocol: CSI codepoint;modifiers u
+      const codepoint = Number(parts[0]);
+      if (codepoint === 13) return { name: withModifier("enter", modifierKey) };
+      if (codepoint === 27) return { name: withModifier("escape", modifierKey) };
+      return undefined;
+    }
+    if (final === "~" && parts[0] === "27") {
+      // xterm modifyOtherKeys: CSI 27;modifier;code ~
+      if (Number(parts[2]) === 13) return { name: withModifier("enter", modifierKey) };
+      return undefined;
+    }
     if (final === "~") {
       const name = TILDE_NAMES[Number(parts[0])];
       return name ? { name: withModifier(name, modifierKey) } : undefined;

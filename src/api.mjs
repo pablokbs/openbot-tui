@@ -110,6 +110,11 @@ export class OpenBotApi {
     };
   }
 
+  /** The local automation API has no agent waits route. */
+  async getAgentWaits(_agentId) {
+    return { waits: [], supported: false };
+  }
+
   /**
    * Proposed route: GET /v1/agents/:id/conversation?limit=N
    * Returns the raw payload, or null when the host does not serve the route.

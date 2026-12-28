@@ -19,6 +19,7 @@ export const REMOTE_CAPABILITIES = Object.freeze([
   "capability-baseline-v1",
   "pending-prompts-v1",
   "pending-approval-v1",
+  "agent-waits-v1",
 ]);
 
 function rpcError(method, path, status, body, t) {
@@ -35,12 +36,13 @@ function rpcError(method, path, status, body, t) {
 }
 
 export class RemoteOpenBotApi {
-  constructor({ session, signalSocket = null, endSession = async () => {}, debug = () => {}, t } = {}) {
+  constructor({ session, signalSocket = null, endSession = async () => {}, debug = () => {}, t, reconnect = null, reconnectBaseMs = 1500 } = {}) {
     this.session = session;
     this.signalSocket = signalSocket;
     this.endSession = endSession;
     this.debug = debug;
     this.t = t ?? createTranslator(localeFromEnv());
+    this.reconnect = reconnect;
     this.connection = null;
     this.supportsDelivery = false;
     this.server = null;
@@ -49,6 +51,13 @@ export class RemoteOpenBotApi {
     this.#snapshotAt = 0;
     this.#snapshotPromise = null;
     this.#snapshotFailedAt = 0;
+    this.#reopen = reconnect;
+    this.#reconnectBaseMs = reconnectBaseMs;
+    this.#reconnectPromise = null;
+    this.#reconnectTimer = null;
+    this.#reconnectAttempts = 0;
+    this.#connectedAt = Date.now();
+    session.onClosed = (error) => this.handleSessionClosed(error);
   }
 
   #closed;
@@ -56,17 +65,103 @@ export class RemoteOpenBotApi {
   #snapshotAt;
   #snapshotPromise;
   #snapshotFailedAt;
+  #reopen;
+  #reconnectPromise;
+  #reconnectTimer;
+  #reconnectAttempts;
+  #connectedAt;
+  #reconnectBaseMs;
+  #waitsUnsupported = false;
+
+  /** The relay dropped. Tell the UI and reconnect with growing patience. */
+  handleSessionClosed(error) {
+    if (this.#closed) return;
+    const lifetime = this.#connectedAt ? Date.now() - this.#connectedAt : 0;
+    this.#connectedAt = 0;
+    const takenOver = lifetime > 0 && lifetime < 5000;
+    this.connection = {
+      ok: false,
+      error: takenOver
+        ? this.t("remote.sessionTakenOver")
+        : error?.message || this.t("remote.connectionLost"),
+    };
+    this.#scheduleReconnect();
+  }
+
+  #scheduleReconnect() {
+    if (this.#closed || this.#reconnectTimer || this.#reconnectPromise || !this.#reopen) return;
+    const step = Math.min(this.#reconnectAttempts, 4);
+    const delay = Math.min(15_000, this.#reconnectBaseMs * 3 ** step) + Math.floor(Math.random() * 750);
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null;
+      this.#reconnectPromise = this.#reconnectNow().finally(() => {
+        this.#reconnectPromise = null;
+      });
+    }, delay);
+    this.#reconnectTimer.unref?.();
+  }
+
+  async #reconnectNow() {
+    if (this.#closed || !this.#reopen) return;
+    this.#reconnectAttempts += 1;
+    try {
+      try {
+        this.session?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        this.signalSocket?.close();
+      } catch {
+        // ignore
+      }
+      const fresh = await this.#reopen();
+      if (this.#closed) {
+        try {
+          fresh.session.close();
+          fresh.signalSocket?.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.session = fresh.session;
+      this.signalSocket = fresh.signalSocket;
+      this.endSession = fresh.endSession;
+      if (fresh.host) this.server = fresh.host;
+      fresh.session.onClosed = (error) => this.handleSessionClosed(error);
+      this.#connectedAt = Date.now();
+      this.connection = { ok: true, error: null };
+      this.debug?.("remote: reconnected");
+    } catch (error) {
+      this.connection = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      this.#scheduleReconnect();
+    }
+  }
+  #isClosedError(error) {
+    if (this.session?.relay?.open === false) return true;
+    return /close/iu.test(String(error?.message ?? ""));
+  }
 
   async #rpc(method, path, { body = null, timeoutMs = 30_000, ...options } = {}) {
     let response;
     try {
       response = await this.session.request(method, path, body, timeoutMs, options);
     } catch (error) {
+      if (options._retry !== true && this.#reconnectPromise && !this.#closed && this.#isClosedError(error)) {
+        try {
+          await this.#reconnectPromise;
+          return await this.#rpc(method, path, { body, timeoutMs, ...options, _retry: true });
+        } catch {
+          // Report the original failure below.
+        }
+      }
       throw new ApiError(error instanceof Error ? error.message : String(error), {
         code: error?.code ?? "remote",
         status: error?.status ?? 0,
       });
     }
+    if (this.#connectedAt && Date.now() - this.#connectedAt > 10_000) this.#reconnectAttempts = 0;
     const status = response?.status;
     if (typeof status !== "number") {
       throw new ApiError(this.t("remote.invalidResponse", { method, path }), {
@@ -139,6 +234,26 @@ export class RemoteOpenBotApi {
       };
     } catch {
       return { prompts: [], approvals: [], browserTakeovers: [] };
+    }
+  }
+
+  /** Waits the agent opened while it waits for a teammate to answer. */
+  async getAgentWaits(agentId) {
+    if (this.#waitsUnsupported) return { waits: [], supported: false };
+    try {
+      const body = await this.#rpc("POST", "/v1/agent-waits/list", {
+        body: { agentId },
+        timeoutMs: 10_000,
+      });
+      const waits = Array.isArray(body?.waits) ? body.waits.filter((wait) => !wait?.wokenAt) : [];
+      return { waits, supported: true };
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : 0;
+      if (status === 400 || status === 404 || status === 501) {
+        this.#waitsUnsupported = true;
+        return { waits: [], supported: false };
+      }
+      return { waits: [], supported: true };
     }
   }
 
@@ -266,6 +381,10 @@ export class RemoteOpenBotApi {
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
     try {
       this.session.close();
     } catch {
@@ -291,110 +410,126 @@ export async function connectRemoteApi({
   fetchImpl = globalThis.fetch,
   debug = () => {},
   t: providedT,
+  reconnectBaseMs = 1500,
 } = {}) {
   const t = providedT ?? createTranslator(localeFromEnv(env));
   const options = { env, platform, fetchImpl, t };
-  const token = await requireAccountToken(options);
-  const hosts = await listRemoteHosts(options);
-  const host = selectRemoteHost(hosts, serverRef, t);
-  const identity = await readOrCreateRemoteIdentity({ env, platform, t });
-  debug(`remote: server ${host.name} (${host.hostId})`);
-  const started = await accountFetch("/v2/remote/sessions/", {
-    ...options,
-    token,
-    method: "POST",
-    body: { hostId: host.hostId, clientPublicKey: identity.publicKeyPem },
-  });
-  const sessionId = started?.sessionId;
-  if (typeof sessionId !== "string") {
-    const error = new Error(t("remote.invalidSession"));
-    error.code = "session_failed";
-    throw error;
-  }
-  let signalTicket = started.sessionTicket;
-  if (!signalTicket) {
-    signalTicket = await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/ticket`, {
-      ...options,
-      token,
-      method: "POST",
-      body: { clientPublicKey: identity.publicKeyPem },
-    });
-  }
-  if (!signalTicket || typeof signalTicket.ticket !== "string" || typeof signalTicket.signalUrl !== "string") {
-    await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
-      ...options,
-      token,
-      method: "POST",
-    }).catch(() => {});
-    throw new Error(t("remote.invalidTicket"));
-  }
 
-  let signalSocket = null;
-  let relay = null;
-  let session = null;
-  try {
-    const grant = await requestRelayGrant({
-      signalUrl: signalTicket.signalUrl,
-      ticket: signalTicket.ticket,
-      debug,
-      t,
+  // One full signal + relay + Team API round trip. Reused as the reconnect
+  // factory when the relay drops (network blip or another client taking over).
+  const open = async () => {
+    const token = await requireAccountToken(options);
+    const hosts = await listRemoteHosts(options);
+    const host = selectRemoteHost(hosts, serverRef, t);
+    const identity = await readOrCreateRemoteIdentity({ env, platform, t });
+    debug(`remote: server ${host.name} (${host.hostId})`);
+    const started = await accountFetch("/v2/remote/sessions/", {
+      ...options,
+      token,
+      method: "POST",
+      body: { hostId: host.hostId, clientPublicKey: identity.publicKeyPem },
     });
-    signalSocket = grant.socket;
-    relay = new TeamRelayClient({
-      signalUrl: signalTicket.signalUrl,
-      connectionId: grant.connectionId,
-      grant: grant.grant,
-      debug,
-    });
-    session = new TeamSession({
-      relay,
-      hostId: host.hostId,
-      sessionId,
-      ticket: signalTicket.ticket,
-      hostPublicKey: host.devicePublicKey,
-      identity,
-      capabilities: REMOTE_CAPABILITIES,
-      absent: [],
-      debug,
-    });
-    await relay.connect();
-    await session.authenticate();
-    debug("remote: relay and Team API authentication ready");
-    const api = new RemoteOpenBotApi({
-      session,
-      signalSocket,
-      debug,
-      t,
-      endSession: () =>
-        accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
-          ...options,
-          token,
-          method: "POST",
-        }),
-    });
-    api.connection = { ok: true, error: null };
-    api.server = host;
-    return api;
-  } catch (error) {
-    try {
-      session?.close();
-    } catch {
-      // ignore
+    const sessionId = started?.sessionId;
+    if (typeof sessionId !== "string") {
+      const error = new Error(t("remote.invalidSession"));
+      error.code = "session_failed";
+      throw error;
     }
-    try {
-      signalSocket?.close();
-    } catch {
-      // ignore
+    let signalTicket = started.sessionTicket;
+    if (!signalTicket) {
+      signalTicket = await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/ticket`, {
+        ...options,
+        token,
+        method: "POST",
+        body: { clientPublicKey: identity.publicKeyPem },
+      });
     }
-    try {
+    if (!signalTicket || typeof signalTicket.ticket !== "string" || typeof signalTicket.signalUrl !== "string") {
       await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
         ...options,
         token,
         method: "POST",
-      });
-    } catch {
-      // ignore cleanup failure; the original error matters more
+      }).catch(() => {});
+      throw new Error(t("remote.invalidTicket"));
     }
-    throw error;
-  }
+
+    let signalSocket = null;
+    let relay = null;
+    let session = null;
+    try {
+      const grant = await requestRelayGrant({
+        signalUrl: signalTicket.signalUrl,
+        ticket: signalTicket.ticket,
+        debug,
+        t,
+      });
+      signalSocket = grant.socket;
+      relay = new TeamRelayClient({
+        signalUrl: signalTicket.signalUrl,
+        connectionId: grant.connectionId,
+        grant: grant.grant,
+        debug,
+      });
+      session = new TeamSession({
+        relay,
+        hostId: host.hostId,
+        sessionId,
+        ticket: signalTicket.ticket,
+        hostPublicKey: host.devicePublicKey,
+        identity,
+        capabilities: REMOTE_CAPABILITIES,
+        absent: [],
+        debug,
+      });
+      await relay.connect();
+      await session.authenticate();
+      debug("remote: relay and Team API authentication ready");
+      return {
+        session,
+        signalSocket,
+        host,
+        endSession: () =>
+          accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
+            ...options,
+            token,
+            method: "POST",
+          }),
+      };
+    } catch (error) {
+      try {
+        session?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        signalSocket?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
+          ...options,
+          token,
+          method: "POST",
+        });
+      } catch {
+        // ignore cleanup failure; the original error matters more
+      }
+      throw error;
+    }
+  };
+
+  const first = await open();
+  const api = new RemoteOpenBotApi({
+    session: first.session,
+    signalSocket: first.signalSocket,
+    debug,
+    t,
+    endSession: first.endSession,
+    reconnect: open,
+    reconnectBaseMs,
+  });
+  api.connection = { ok: true, error: null };
+  api.server = first.host;
+  return api;
 }

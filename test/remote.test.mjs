@@ -270,3 +270,69 @@ test("connectRemoteApi uploads a screenshot over the files channel and sends it"
     await api.close();
   }
 });
+
+test("remote lists agent waits and reconnects after a relay drop", async (t) => {
+  const harness = await createHarness();
+  const { env } = await setupRemoteEnvironment(harness, t);
+  await signIn(env);
+
+  const api = await connectRemoteApi({
+    serverRef: HOST_NAME,
+    env,
+    platform: "linux",
+    reconnectBaseMs: 10,
+  });
+  try {
+    harness.state.agentWaits = [
+      {
+        id: "wait-1",
+        agentId: "agent-2",
+        note: "Waiting for FiltracionesAR",
+        requestMessageId: "message-1",
+        requestText: "Pasame el numero",
+        routineId: null,
+        createdAt: "2026-12-28T12:00:00.000Z",
+        wokenAt: null,
+        wakeDeliveryId: null,
+      },
+      {
+        id: "wait-2",
+        agentId: "agent-2",
+        note: "",
+        requestMessageId: "message-2",
+        requestText: "otro",
+        routineId: null,
+        createdAt: "2026-12-28T12:01:00.000Z",
+        wokenAt: "2026-12-28T12:02:00.000Z",
+        wakeDeliveryId: "delivery-9",
+      },
+    ];
+    const waits = await api.getAgentWaits("agent-2");
+    assert.equal(waits.supported, true);
+    assert.deepEqual(waits.waits.map((wait) => wait.id), ["wait-1"]);
+    const request = harness.state.requests.find((item) => item.path === "/v1/agent-waits/list");
+    assert.deepEqual(request.body, { agentId: "agent-2" });
+    assert.ok(request.capabilities.includes("agent-waits-v1"));
+
+    // A relay drop (network blip or another client taking over) reconnects.
+    assert.ok(api.connection.ok);
+    const relayConnection = harness.state.relayConnections.at(-1);
+    assert.ok(relayConnection, "fake relay connection exists");
+    relayConnection.close();
+    await waitFor(() => api.connection.ok === true && api.session.relay.open, "reconnect");
+    const agents = await api.listAgents();
+    assert.equal(agents.length, 2);
+  } finally {
+    await api.close();
+  }
+  assert.equal(harness.state.sessionEnded, true);
+  assert.deepEqual(fakeErrors, []);
+});
+
+async function waitFor(condition, label) {
+  for (let i = 0; i < 200; i += 1) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timeout waiting for ${label}`);
+}

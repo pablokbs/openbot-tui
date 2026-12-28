@@ -9,6 +9,10 @@ const ENTER_ALT_SCREEN = "\x1b[?1049h";
 const LEAVE_ALT_SCREEN = "\x1b[?1049l";
 const BRACKETED_PASTE_ON = "\x1b[?2004h";
 const BRACKETED_PASTE_OFF = "\x1b[?2004l";
+// Distinguish Shift+Enter from Enter where the terminal supports it. Both
+// sequences are ignored by terminals that do not know them.
+const KEY_FLAGS_ON = "\x1b[>1u\x1b[>4;2m";
+const KEY_FLAGS_OFF = "\x1b[<u\x1b[>4;0m";
 const SHOW_CURSOR = "\x1b[?25h";
 const HIDE_CURSOR = "\x1b[?25l";
 const RESET = "\x1b[0m";
@@ -201,7 +205,7 @@ export function runTui(app, { input = process.stdin, output = process.stdout, sy
       } catch {
         // Ignore.
       }
-      write(`${RESET}${SHOW_CURSOR}${BRACKETED_PASTE_OFF}${LEAVE_ALT_SCREEN}`);
+      write(`${RESET}${SHOW_CURSOR}${BRACKETED_PASTE_OFF}${KEY_FLAGS_OFF}${LEAVE_ALT_SCREEN}`);
       resolve(exitCode);
     }
 
@@ -224,7 +228,7 @@ export function runTui(app, { input = process.stdin, output = process.stdout, sy
       process.on("SIGTERM", onSigterm);
       process.on("SIGHUP", onSighup);
       process.on("exit", exitGuard);
-      write(`${ENTER_ALT_SCREEN}${HIDE_CURSOR}${BRACKETED_PASTE_ON}${RESET}\x1b[2J\x1b[H`);
+      write(`${ENTER_ALT_SCREEN}${HIDE_CURSOR}${BRACKETED_PASTE_ON}${KEY_FLAGS_ON}${RESET}\x1b[2J\x1b[H`);
       cursorVisible = false;
       started = true;
       renderNow();

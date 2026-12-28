@@ -137,3 +137,10 @@ test("tokenMatches compares keybinding names", () => {
   assert.equal(tokenMatches(null, "tab"), false);
   assert.equal(tokenMatches({ name: "tab" }, null), false);
 });
+
+test("parses Shift+Enter from the Kitty protocol and modifyOtherKeys", () => {
+  assert.deepEqual(parseAll("\x1b[13;2u").tokens.map((token) => token.name), ["shift+enter"]);
+  assert.deepEqual(parseAll("\x1b[27;2;13~").tokens.map((token) => token.name), ["shift+enter"]);
+  assert.deepEqual(parseAll("\x1b[13u").tokens.map((token) => token.name), ["enter"]);
+  assert.deepEqual(parseAll("\x1b[13;5u").tokens.map((token) => token.name), ["ctrl+enter"]);
+});

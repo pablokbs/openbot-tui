@@ -191,6 +191,8 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
     fileChunkBytes: 0,
     promptResponses: [],
     approvalResponses: [],
+    agentWaits: [],
+    relayConnections: [],
     snapshot: {
       agents: [
         {
@@ -436,6 +438,9 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
     }
     if (method === "POST" && url.pathname === "/v1/agent-prompts/list") {
       return { status: 200, body: { prompts: state.snapshot.pendingPrompts } };
+    }
+    if (method === "POST" && url.pathname === "/v1/agent-waits/list") {
+      return { status: 200, body: { agentId: body.agentId, waits: state.agentWaits } };
     }
     if (method === "POST" && url.pathname === "/v1/prompts/respond") {
       state.promptResponses.push(body);
@@ -731,7 +736,11 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
   }
 
   const relayHandler = {
-    open() {},
+    open() {
+      // Each relay socket runs its own grant → keys handshake.
+      relayPhase = "grant";
+      relayKeys = null;
+    },
     message(connection, data) {
       if (relayPhase === "grant") {
         assert.equal(data, RELAY_GRANT);
@@ -748,6 +757,7 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
         connection.send(hostPublic);
         relayKeys = deriveRelayKeys("host", state.signalConnectionId, hostSecret, clientPublic);
         hostConnection = connection;
+        state.relayConnections.push(connection);
         relayPhase = "records";
         state.relayConnected += 1;
         return;

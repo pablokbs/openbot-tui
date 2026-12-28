@@ -188,9 +188,23 @@ over the encrypted relay and sends the attachment draft ID with the message. In
 local mode, the client reports a clear error because the local automation API
 does not have an attachment route.
 
+An image path typed or pasted into the draft also becomes an attachment. Quote
+the path when it has spaces: `screenshot '/Users/me/Captura 1.png'`. The client
+reads the file on Enter and sends it instead of the text.
+
 The limit is 25 MB per screenshot. The image must be PNG, JPEG, WebP, GIF, or
 BMP. For tests and scripts, set `OPENBOT_TUI_CLIPBOARD_IMAGE` to an image path
 to override the system clipboard reader.
+
+## Connection
+
+In remote mode the client keeps one session per server. If the relay drops (a
+network blip, or another client that takes the session), the client tells you
+and reconnects on its own with growing patience. Requests that fail during the
+drop retry once the connection is back.
+
+When an agent opens a wait for a teammate's answer, the panel shows it in the
+agent list and as a dim note in the conversation.
 
 ## Keys
 
@@ -204,7 +218,7 @@ to override the system clipboard reader.
 | `Ctrl+A` | Show postponed permissions |
 | `Ctrl+V` | Paste a screenshot from the clipboard |
 | `Enter` | Send the message |
-| `Ctrl+J` | New line in the message |
+| `Shift+Enter` / `Ctrl+J` / `Alt+Enter` | New line in the message |
 | `↑` / `↓` | Sent message history |
 | `Ctrl+U` / `Ctrl+K` | Delete to the start or end of the line |
 | `Ctrl+W` | Delete the previous word |

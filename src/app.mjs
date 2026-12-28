@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { ApiError, findAgent, normalizeTranscript } from "./api.mjs";
 import {
   MAX_CLIPBOARD_IMAGE_BYTES,
+  findImagePathTokens,
   readClipboardImage as defaultReadClipboardImage,
+  readImageFileFromPath as defaultReadImageFile,
 } from "./clipboard.mjs";
 import { createTranslator, formatBytes, localeFromEnv } from "./i18n.mjs";
 import { MIN_DASHBOARD_WIDTH } from "./render.mjs";
@@ -112,6 +114,7 @@ export class TerminalApp {
     keepAlive = false,
     t = null,
     readClipboardImage = defaultReadClipboardImage,
+    readImageFile = defaultReadImageFile,
   }) {
     this.api = api;
     this.config = config;
@@ -119,6 +122,7 @@ export class TerminalApp {
     this.reporter = reporter;
     this.t = t ?? createTranslator(config.language ?? localeFromEnv());
     this.readClipboardImage = readClipboardImage;
+    this.readImageFile = readImageFile;
     this.intervalMs = intervalMs ?? config.intervalMs;
     this.config.readonly = readonly ?? config.readonly;
     this.keepAlive = Boolean(keepAlive);
@@ -135,6 +139,7 @@ export class TerminalApp {
 
     this.agents = [];
     this.pendingByAgent = new Map();
+    this.waitsByAgent = new Map();
     this.derived = new Map();
     this.metas = new Map();
     this.selectedId = null;
@@ -272,6 +277,7 @@ export class TerminalApp {
 
     // Pending requests for all agents, so OSC kinds and sidebar hints are right.
     const pendingByAgent = new Map();
+    const waitsByAgent = new Map();
     await Promise.all(
       this.agents.map(async (agent) => {
         try {
@@ -279,9 +285,18 @@ export class TerminalApp {
         } catch {
           pendingByAgent.set(agent.id, this.pendingByAgent.get(agent.id) ?? emptyPending());
         }
+        // Waits are what an agent opened while it waits for a teammate to
+        // answer. Cheap: the API short-circuits when the host has no route.
+        try {
+          const waits = await this.api.getAgentWaits?.(agent.id);
+          waitsByAgent.set(agent.id, Array.isArray(waits?.waits) ? waits.waits : []);
+        } catch {
+          waitsByAgent.set(agent.id, this.waitsByAgent.get(agent.id) ?? []);
+        }
       }),
     );
     this.pendingByAgent = pendingByAgent;
+    this.waitsByAgent = waitsByAgent;
 
     // Conversation for the selected agent, when the host serves the read route.
     if (selected && this.historySupported.get(selected.id) !== false) {
@@ -520,6 +535,7 @@ export class TerminalApp {
       mode,
       agents: this.agents,
       pendingByAgent: this.pendingByAgent,
+      waitsByAgent: this.waitsByAgent,
       selectedId: this.selectedId,
       selectedAgent: selected,
       pendingForSelected: pending,
@@ -652,15 +668,54 @@ export class TerminalApp {
     this.input.historyIndex = null;
   }
 
+  async #extractDraftImageAttachments(draft, tokens) {
+    if (tokens.length === 0) return { text: draft, attachments: [] };
+    const attachments = [];
+    let text = draft;
+    for (const token of tokens) {
+      if (this.pendingAttachments.length + attachments.length >= MAX_PENDING_ATTACHMENTS) break;
+      const image = await Promise.resolve(this.readImageFile(token.path)).catch(() => null);
+      if (!image) continue;
+      attachments.push({
+        localId: randomUUID(),
+        name: image.name || `screenshot-${Date.now()}.png`,
+        mimeType: image.mimeType || "image/png",
+        bytes: Buffer.from(image.bytes),
+        size: image.size ?? image.bytes.byteLength,
+      });
+      text = text.split(token.raw).join(" ");
+    }
+    if (attachments.length > 0) {
+      this.#toast(
+        this.t("app.clipboardAdded", {
+          name: attachments[0].name,
+          size: formatBytes(attachments[0].size),
+        }),
+        "ok",
+        2500,
+      );
+    }
+    return { text: text.replace(/[ \t]{2,}/gu, " ").trim(), attachments };
+  }
+
   async submitMessage() {
     if (this.config.readonly) {
       this.#toast(this.t("app.readonlySend"), "error");
       return;
     }
-    const text = this.input.text;
     const agent = this.selectedAgent;
     if (!agent || this.sending) return;
-    const attachments = this.pendingAttachments.slice();
+    // Image paths pasted or typed into the draft become attachments, so the
+    // terminal paste of a file path sends the file and not the route.
+    const draftTokens = findImagePathTokens(this.input.text);
+    let text = this.input.text;
+    let draftAttachments = [];
+    if (draftTokens.length > 0) {
+      const draft = await this.#extractDraftImageAttachments(this.input.text, draftTokens);
+      text = draft.text;
+      draftAttachments = draft.attachments;
+    }
+    const attachments = [...this.pendingAttachments.slice(), ...draftAttachments].slice(0, MAX_PENDING_ATTACHMENTS);
     if (!text.trim() && attachments.length === 0) return;
     if (text.trim()) this.#pushHistory(text);
     this.input.text = "";
@@ -977,6 +1032,8 @@ export class TerminalApp {
         void this.submitMessage();
         return true;
       case "ctrl+j":
+      case "shift+enter":
+      case "alt+enter":
         this.insertText("\n");
         return true;
       case "backspace":

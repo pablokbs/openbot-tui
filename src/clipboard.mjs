@@ -2,7 +2,7 @@
 import { execFile as nodeExecFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -38,6 +38,54 @@ export function sniffImageMime(bytes) {
 
 function timestamp(date = new Date()) {
   return date.toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
+}
+
+function pathFromClipboardText(text) {
+  let value = String(text ?? "").trim();
+  if (!value || value.includes("\n") || value.length > 1024) return null;
+  if ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"'))) {
+    value = value.slice(1, -1).trim();
+  }
+  return value || null;
+}
+
+/**
+ * Read an image file from a path. Accepts absolute paths, Windows drive paths
+ * and "~" paths. Returns null for anything that is not a supported image.
+ */
+export async function readImageFileFromPath(path, { home = homedir, maxBytes = MAX_CLIPBOARD_IMAGE_BYTES } = {}) {
+  let value = String(path ?? "").trim();
+  if (!value || value.length > 1024) return null;
+  if (value.startsWith("~")) value = join(home(), value.slice(1));
+  if (!value.startsWith("/") && !/^[A-Za-z]:[\\/]/u.test(value)) return null;
+  let bytes;
+  try {
+    bytes = await readFile(value);
+  } catch {
+    return null;
+  }
+  if (bytes.length === 0 || bytes.length > maxBytes) return null;
+  const sniffed = sniffImageMime(bytes);
+  if (!sniffed) return null;
+  return { bytes, mimeType: sniffed.mimeType, name: basename(value), size: bytes.byteLength };
+}
+
+const IMAGE_PATH_TOKEN_PATTERN =
+  /(['"])([^'"\n]+?\.(?:png|jpe?g|gif|webp|bmp))\1|([^\s'"]+?\.(?:png|jpe?g|gif|webp|bmp))(?!\w)/giu;
+
+/**
+ * Find image path tokens in free text: quoted paths may contain spaces, bare
+ * paths may not. Only tokens that look like paths (contain a separator) count.
+ */
+export function findImagePathTokens(text) {
+  const tokens = [];
+  for (const match of String(text ?? "").matchAll(IMAGE_PATH_TOKEN_PATTERN)) {
+    const path = match[2] ?? match[3];
+    if (!path) continue;
+    if (!path.includes("/") && !/^[A-Za-z]:[\\/]/u.test(path)) continue;
+    tokens.push({ raw: match[0], path });
+  }
+  return tokens;
 }
 
 export function makeClipboardImage(bytes, mimeType, { now = new Date(), name } = {}) {
@@ -103,7 +151,7 @@ async function readXclip(execFileImpl, env) {
 async function readLinux(execFileImpl, env) {
   let available = false;
   let lastError = null;
-  for (const reader of [readWayland, readXclip]) {
+  for (const reader of [readWayland, readXclip, readLinuxTextPath]) {
     try {
       const result = await reader(execFileImpl, env);
       available = true;
@@ -160,9 +208,15 @@ async function readMacFileUrl(execFileImpl, env) {
   return { bytes, mimeType: null, name: basename(path) };
 }
 
+async function readMacTextPath(execFileImpl, env) {
+  // Clipboard managers and shells often hold a plain text path to an image.
+  const text = (await run(execFileImpl, "pbpaste", [], { env })).toString("utf8");
+  return readImageFileFromPath(pathFromClipboardText(text));
+}
+
 async function readMac(execFileImpl, env) {
   let available = false;
-  for (const reader of [readMacPngpaste, readMacPngFlavor, readMacFileUrl]) {
+  for (const reader of [readMacPngpaste, readMacPngFlavor, readMacFileUrl, readMacTextPath]) {
     try {
       const result = await reader(execFileImpl, env);
       available = true;
@@ -174,6 +228,28 @@ async function readMac(execFileImpl, env) {
   if (!available) {
     throw new ClipboardError("Install pngpaste to paste screenshots on macOS.", { code: "unsupported" });
   }
+  return null;
+}
+
+async function readLinuxTextPath(execFileImpl, env) {
+  let lastMissing = null;
+  for (const [command, args] of [["wl-paste", ["--no-newline"]], ["xclip", ["-selection", "clipboard", "-o"]]]) {
+    let text;
+    try {
+      const out = await run(execFileImpl, command, args, { env });
+      text = out.toString("utf8");
+    } catch (error) {
+      if (isMissing(error)) {
+        lastMissing = error;
+        continue;
+      }
+      throw error;
+    }
+    if (!text) continue;
+    const image = await readImageFileFromPath(pathFromClipboardText(text));
+    if (image) return image;
+  }
+  if (lastMissing) throw lastMissing;
   return null;
 }
 
@@ -189,10 +265,10 @@ async function readWindows(execFileImpl, env) {
   ].join(" ");
   try {
     const output = await run(execFileImpl, "powershell.exe", ["-NoProfile", "-STA", "-Command", script], { env });
-    if (!output.toString("utf8").includes("saved")) return null;
+    if (!output.toString("utf8").includes("saved")) return readWindowsTextPath(execFileImpl, env);
     return { bytes: await readFile(file), mimeType: "image/png" };
   } catch (error) {
-    if (error?.code === 3) return null;
+    if (error?.code === 3) return readWindowsTextPath(execFileImpl, env);
     if (isMissing(error)) {
       throw new ClipboardError("PowerShell is required to paste screenshots on Windows.", {
         code: "unsupported",
@@ -202,6 +278,12 @@ async function readWindows(execFileImpl, env) {
   } finally {
     await unlink(file).catch(() => {});
   }
+}
+
+async function readWindowsTextPath(execFileImpl, env) {
+  const script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::Out.Write([System.Windows.Forms.Clipboard]::GetText())";
+  const output = await run(execFileImpl, "powershell.exe", ["-NoProfile", "-STA", "-Command", script], { env });
+  return readImageFileFromPath(pathFromClipboardText(output.toString("utf8")));
 }
 
 /**

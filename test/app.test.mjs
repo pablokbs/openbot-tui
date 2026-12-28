@@ -4,7 +4,9 @@ import { OpenBotApi } from "../src/api.mjs";
 import { TerminalApp } from "../src/app.mjs";
 import { normalizeConfig, resolveColors } from "../src/config.mjs";
 import { OSC_INTRO, Osc7501Reporter, ST } from "../src/osc7501.mjs";
+import { renderFrame } from "../src/render.mjs";
 import { recordIdForAgent } from "../src/status.mjs";
+import { stripAnsi } from "../src/text.mjs";
 import { startFakeOpenBot } from "./fake-openbot.mjs";
 
 const AGENT_A = { id: "agent-aaaa", name: "Ada", status: "ready" };
@@ -1223,3 +1225,124 @@ test("local mode rejects a pasted screenshot with a clear error", async (t) => {
   assert.equal(app.input.text, "look");
   assert.equal(app.pendingAttachments.length, 1);
 });
+
+test("an image path pasted or typed in the draft becomes an attachment", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  const ada = fake.addAgent({ ...AGENT_A, status: "ready" });
+  const base = new OpenBotApi({ directory: fake.directory });
+  const uploads = [];
+  const sends = [];
+  const api = {
+    supportsDelivery: false,
+    listAgents: (...args) => base.listAgents(...args),
+    getPending: (...args) => base.getPending(...args),
+    getConversation: (...args) => base.getConversation(...args),
+    uploadAttachment: async (file) => {
+      uploads.push(file);
+      return {
+        id: `att-${uploads.length}`,
+        name: file.name,
+        size: file.bytes.length,
+        kind: "image",
+        mimeType: file.mimeType,
+        previewKind: "image",
+      };
+    },
+    sendMessage: async (...args) => {
+      sends.push(args);
+      return { messageId: "message-sent-1", deliveries: [] };
+    },
+  };
+  const { app } = makeHarness(t, fake, { api });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 8]);
+  const route = "/Users/pablo/Library/Application Support/raycast/file-abc.png";
+  app.readImageFile = async (path) => {
+    assert.equal(path, route);
+    return { name: "file-abc.png", mimeType: "image/png", bytes: png, size: png.length };
+  };
+  await app.start();
+  app.insertText(`probando screenshot '${route}'`);
+  app.handleKey(key("enter"));
+  await waitFor(() => sends.length === 1 && !app.sending, "message send");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].name, "file-abc.png");
+  assert.equal(sends[0][0], ada.id);
+  assert.equal(sends[0][1], "probando screenshot");
+  assert.deepEqual(sends[0][3], { attachmentDraftIds: ["att-1"] });
+  assert.equal(app.input.text, "");
+  assert.equal(app.pendingAttachments.length, 0);
+});
+
+test("a draft path that is not an image stays as text", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  fake.addAgent({ ...AGENT_A, status: "ready" });
+  const base = new OpenBotApi({ directory: fake.directory });
+  const sends = [];
+  const api = {
+    supportsDelivery: false,
+    listAgents: (...args) => base.listAgents(...args),
+    getPending: (...args) => base.getPending(...args),
+    getConversation: (...args) => base.getConversation(...args),
+    sendMessage: async (...args) => {
+      sends.push(args);
+      return { messageId: "message-sent-1", deliveries: [] };
+    },
+  };
+  const { app } = makeHarness(t, fake, { api });
+  app.readImageFile = async () => null;
+  await app.start();
+  app.insertText("mira /tmp/faltante.png despues");
+  app.handleKey(key("enter"));
+  await waitFor(() => sends.length === 1 && !app.sending, "message send");
+  assert.equal(sends[0][1], "mira /tmp/faltante.png despues");
+  assert.equal(app.input.text, "");
+});
+
+test("Shift+Enter inserts a newline instead of sending", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  fake.addAgent({ ...AGENT_A, status: "ready" });
+  const { app } = makeHarness(t, fake);
+  await app.start();
+  app.insertText("linea uno");
+  app.handleKey(key("shift+enter"));
+  app.insertText("linea dos");
+  assert.equal(app.input.text, "linea uno\nlinea dos");
+  assert.equal(app.sending, false);
+  app.handleKey(key("ctrl+j"));
+  assert.equal(app.input.text, "linea uno\nlinea dos\n");
+});
+
+test("agent waits surface in the view and the transcript", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  const ada = fake.addAgent({ ...AGENT_A, status: "working" });
+  const base = new OpenBotApi({ directory: fake.directory });
+  const api = {
+    supportsDelivery: false,
+    listAgents: (...args) => base.listAgents(...args),
+    getPending: (...args) => base.getPending(...args),
+    getConversation: (...args) => base.getConversation(...args),
+    getAgentWaits: async (agentId) =>
+      agentId === ada.id
+        ? {
+            waits: [{ id: "wait-1", agentId: ada.id, note: "Waiting for Rex", requestText: "pasame el numero", wokenAt: null }],
+            supported: true,
+          }
+        : { waits: [], supported: true },
+  };
+  const { app } = makeHarness(t, fake, { api });
+  await app.start();
+  await settle(app);
+  const waits = app.view().waitsByAgent.get(ada.id);
+  assert.equal(waits.length, 1);
+  assert.equal(waits[0].note, "Waiting for Rex");
+  const frame = renderFrame(app.view(), 100, 30);
+  assert.match(plain(frame.lines).join("\n"), /Waiting for another agent \(1\): Waiting for Rex/u);
+});
+
+function plain(lines) {
+  return lines.map((line) => stripAnsi(line));
+}

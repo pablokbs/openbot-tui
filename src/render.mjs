@@ -116,6 +116,7 @@ function transcriptLines(view, width, colors, t) {
   const out = [];
   const messages = view.messages;
   const agent = view.selectedAgent;
+  const waiting = waitingNoteLines(view, width, colors, t);
   if (view.historySupported === false) {
     for (const line of wrapText(t("render.historyUnsupported"), Math.max(10, width - 2))) {
       out.push(style(`  ${line}`, colors.dim, { dim: true }));
@@ -127,6 +128,7 @@ function transcriptLines(view, width, colors, t) {
       ? t("render.emptyAgent", { name: agent.name })
       : t("render.emptyNoAgents");
     for (const line of wrapText(text, Math.max(10, width - 2))) out.push(style(`  ${line}`, colors.dim, { dim: true }));
+    out.push(...waiting);
     return out;
   }
   for (const message of messages) {
@@ -179,8 +181,23 @@ function transcriptLines(view, width, colors, t) {
       }
     }
   }
+  out.push(...waiting);
   out.push("");
   return out;
+}
+
+/** Dim note when the selected agent is paused waiting for a teammate. */
+function waitingNoteLines(view, width, colors, t) {
+  const waits = view.selectedId ? view.waitsByAgent?.get(view.selectedId) ?? [] : [];
+  if (waits.length === 0) return [];
+  const wait = waits[0] ?? {};
+  const note = typeof wait.note === "string" && wait.note.trim()
+    ? wait.note.trim()
+    : typeof wait.requestText === "string" && wait.requestText.trim()
+      ? wait.requestText.trim()
+      : "—";
+  const text = t("render.waitingNote", { count: waits.length, note });
+  return wrapText(text, Math.max(10, width - 2)).map((line) => style(`  ${line}`, colors.system ?? colors.dim, { dim: true }));
 }
 
 function optionLabel(option) {
@@ -510,7 +527,10 @@ function buildSidebar(view, width, colors, rows, t) {
   for (const agent of visible) {
     const status = view.derivedStatus(agent.id);
     const glyph = view.config.glyphs[status] ?? "·";
-    const detail = statusDetail(agent, status, view.pendingByAgent?.get(agent.id), view.now, t);
+    const waits = view.waitsByAgent?.get(agent.id) ?? [];
+    const detail = waits.length > 0
+      ? t("render.waitingDetail", { count: waits.length })
+      : statusDetail(agent, status, view.pendingByAgent?.get(agent.id), view.now, t);
     const selected = agent.id === view.selectedId;
     if (selected) {
       const plain = ` ${glyph} ${truncateToWidth(agent.name, Math.max(4, width - 8))}  ${detail}`;
