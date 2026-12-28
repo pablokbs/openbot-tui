@@ -88,7 +88,7 @@ async function accountFetch(path, { token, method = "GET", body, idempotencyKey 
     });
   } catch (error) {
     const detail = error?.cause?.code ?? error?.name ?? "network error";
-    throw new Error(`No se pudo conectar con ${baseUrl} (${detail}).`);
+    throw new Error(`Could not connect to ${baseUrl} (${detail}).`);
   }
   const raw = await response.text();
   let value = null;
@@ -106,7 +106,7 @@ async function accountFetch(path, { token, method = "GET", body, idempotencyKey 
 async function requireToken() {
   if (process.env.OPENBOT_ACCOUNT_TOKEN) return process.env.OPENBOT_ACCOUNT_TOKEN;
   const state = await readAuth();
-  if (!state.sessionToken) throw new Error("No hay sesión. Ejecutá primero: login <email> y verify <code>.");
+  if (!state.sessionToken) throw new Error("No account session. Run: login <email> and then verify <code>.");
   return state.sessionToken;
 }
 
@@ -126,25 +126,25 @@ function selectHost(hosts, wanted) {
     const partial = usable.filter((host) => host.name.toLowerCase().includes(needle));
     if (partial.length === 1) return partial[0];
     if (partial.length > 1) {
-      throw new Error(`El nombre "${wanted}" coincide con varios servidores: ${partial.map((h) => h.name).join(", ")}`);
+      throw new Error(`The name "${wanted}" matches several servers: ${partial.map((h) => h.name).join(", ")}`);
     }
-    throw new Error(`No se encontró el servidor "${wanted}".`);
+    throw new Error(`Server "${wanted}" was not found.`);
   }
   if (usable.length === 1) return usable[0];
-  if (usable.length === 0) throw new Error("La cuenta no tiene servidores remotos con clave pública.");
-  throw new Error(`La cuenta tiene ${usable.length} servidores. Elegí uno con --host <nombre|id>.`);
+  if (usable.length === 0) throw new Error("The account has no remote servers with a public key.");
+  throw new Error(`The account has ${usable.length} servers. Choose one with --host <name|id>.`);
 }
 
 export async function commandLogin(args, log = console.log) {
   const email = args[0]?.trim().toLowerCase();
-  if (!email || !email.includes("@")) throw new Error("Uso: login <email>");
+  if (!email || !email.includes("@")) throw new Error("Usage: login <email>");
   const challenge = await accountFetch("/v1/auth/email/start", {
     method: "POST",
     body: { email },
     idempotencyKey: randomUUID(),
   });
   if (!challenge || typeof challenge.challengeId !== "string") {
-    throw new Error("El servicio de cuentas devolvió un desafío inválido.");
+    throw new Error("The account service returned an invalid challenge.");
   }
   const previous = await readAuth();
   await writeAuth({
@@ -158,25 +158,25 @@ export async function commandLogin(args, log = console.log) {
     user: undefined,
   });
   const expires = new Date(challenge.expiresAt).toLocaleTimeString();
-  log(`Código enviado a ${email}. Vence a las ${expires}.`);
-  if (challenge.developmentCode) log(`Código de desarrollo: ${challenge.developmentCode}`);
-  log("Luego ejecutá: verify <código>");
+  log(`Code sent to ${email}. It expires at ${expires}.`);
+  if (challenge.developmentCode) log(`Development code: ${challenge.developmentCode}`);
+  log("Then run: verify <code>");
 }
 
 export async function commandVerify(args, log = console.log) {
   const code = args[0]?.trim();
-  if (!code) throw new Error("Uso: verify <código>");
+  if (!code) throw new Error("Usage: verify <code>");
   const state = await readAuth();
-  if (!state.challengeId) throw new Error("No hay un código pendiente. Ejecutá login <email>.");
+  if (!state.challengeId) throw new Error("There is no pending code. Run: login <email>.");
   if (typeof state.expiresAt === "number" && state.expiresAt <= Date.now()) {
-    throw new Error("El código venció. Ejecutá login <email> de nuevo.");
+    throw new Error("The code expired. Run: login <email> again.");
   }
   const session = await accountFetch("/v1/auth/email/verify", {
     method: "POST",
     body: { challengeId: state.challengeId, code },
   });
   if (!session || typeof session.sessionToken !== "string") {
-    throw new Error("El servicio de cuentas no devolvió una sesión.");
+    throw new Error("The account service did not return a session.");
   }
   await writeAuth({
     apiUrl: apiUrl(),
@@ -190,8 +190,8 @@ export async function commandVerify(args, log = console.log) {
         }
       : undefined,
   });
-  const label = session.user?.email ?? session.user?.name ?? state.email ?? "cuenta";
-  log(`Sesión iniciada como ${label}.`);
+  const label = session.user?.email ?? session.user?.name ?? state.email ?? "account";
+  log(`Signed in as ${label}.`);
 }
 
 export async function commandHosts(args, log = console.log) {
@@ -199,12 +199,12 @@ export async function commandHosts(args, log = console.log) {
   const listing = await accountFetch("/v2/remote/hosts/", { token });
   const hosts = Array.isArray(listing?.hosts) ? listing.hosts : [];
   if (hosts.length === 0) {
-    log("La cuenta no tiene servidores remotos.");
+    log("The account has no remote servers.");
     return;
   }
   for (const host of hosts) {
-    const flags = [host.role, host.hosted ? "alojado" : "propio"].filter(Boolean).join(", ");
-    const key = host.devicePublicKey ? "clave pública sí" : "sin clave pública";
+    const flags = [host.role, host.hosted ? "hosted" : "own"].filter(Boolean).join(", ");
+    const key = host.devicePublicKey ? "has public key" : "no public key";
     log(`${host.name}\t${host.hostId}\t${flags}\t${key}`);
   }
 }
@@ -223,9 +223,9 @@ function selectAgent(agents, wanted) {
     const partial = usable.filter((agent) => agent.name.toLowerCase().includes(needle));
     if (partial.length === 1) return partial[0];
     if (partial.length > 1) {
-      throw new Error(`El agente "${wanted}" coincide con varios: ${partial.map((a) => a.name).join(", ")}`);
+      throw new Error(`The agent "${wanted}" matches several agents: ${partial.map((a) => a.name).join(", ")}`);
     }
-    throw new Error(`No se encontró el agente "${wanted}".`);
+    throw new Error(`Agent "${wanted}" was not found.`);
   }
   return usable.find((agent) => !agent.hiddenAt) ?? usable[0] ?? null;
 }
@@ -235,7 +235,7 @@ export async function commandProbe(args, log = console.log) {
   const token = await requireToken();
   const listing = await accountFetch("/v2/remote/hosts/", { token });
   const host = selectHost(Array.isArray(listing?.hosts) ? listing.hosts : [], option(args, "--host"));
-  log(`Servidor: ${host.name} (${host.hostId})`);
+  log(`Server: ${host.name} (${host.hostId})`);
 
   const identity = createEd25519Identity();
   const started = await accountFetch("/v2/remote/sessions/", {
@@ -244,7 +244,7 @@ export async function commandProbe(args, log = console.log) {
     body: { hostId: host.hostId, clientPublicKey: identity.publicKeyPem },
   });
   const sessionId = started?.sessionId;
-  if (typeof sessionId !== "string") throw new Error("El directorio no devolvió una sesión.");
+  if (typeof sessionId !== "string") throw new Error("The directory did not return a session.");
   let signalTicket = started.sessionTicket;
   if (!signalTicket) {
     signalTicket = await accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/ticket`, {
@@ -258,9 +258,9 @@ export async function commandProbe(args, log = console.log) {
     typeof signalTicket.ticket !== "string" ||
     typeof signalTicket.signalUrl !== "string"
   ) {
-    throw new Error("El directorio no devolvió un ticket de Signal.");
+    throw new Error("The directory did not return a Signal ticket.");
   }
-  log("Sesión remota creada. Conectando por Signal…");
+  log("Remote session created. Connecting through Signal…");
 
   let signalSocket = null;
   let relay = null;
@@ -289,31 +289,31 @@ export async function commandProbe(args, log = console.log) {
     });
     const binding = await relay.connect();
     await session.authenticate();
-    log(`Relay cifrado: OK (${binding.remoteFingerprint.slice(0, 28)}…)`);
-    log(`Autenticación Team API: OK${session.hostKeyVerified ? " (firma del servidor verificada)" : ""}`);
+    log(`Encrypted relay: OK (${binding.remoteFingerprint.slice(0, 28)}…)`);
+    log(`Team API authentication: OK${session.hostKeyVerified ? " (server signature verified)" : ""}`);
 
     const compatibility = await session.request("GET", "/v1/compatibility");
     const compatibilityBody = compatibility.body ?? {};
     log(
-      `Compatibilidad: HTTP ${compatibility.status}, app ${compatibilityBody.appVersion ?? "?"}` +
+      `Compatibility: HTTP ${compatibility.status}, app ${compatibilityBody.appVersion ?? "?"}` +
         (compatibilityBody.protocol
-          ? `, protocolo ${compatibilityBody.protocol.minimum}–${compatibilityBody.protocol.maximum}`
+          ? `, protocol ${compatibilityBody.protocol.minimum}–${compatibilityBody.protocol.maximum}`
           : ""),
     );
 
     const agentsResponse = await session.request("GET", "/v1/agents");
     if (agentsResponse.status !== 200 || !Array.isArray(agentsResponse.body)) {
-      throw new Error(`GET /v1/agents devolvió HTTP ${agentsResponse.status}.`);
+      throw new Error(`GET /v1/agents returned HTTP ${agentsResponse.status}.`);
     }
     const agents = agentsResponse.body;
-    log(`Agentes visibles: ${agents.length}`);
+    log(`Visible agents: ${agents.length}`);
     for (const agent of agents.slice(0, 10)) {
       log(`  - ${agent.name}${agent.title ? ` — ${agent.title}` : ""} (${agent.id})`);
     }
 
     const agent = selectAgent(agents, option(args, "--agent"));
     if (!agent) {
-      log("No hay agentes para leer una conversación.");
+      log("There are no agents to read a conversation.");
       return;
     }
     const page = await session.request(
@@ -321,14 +321,14 @@ export async function commandProbe(args, log = console.log) {
       `/v1/agents/${encodeURIComponent(agent.id)}/conversation-page?limit=5`,
     );
     if (page.status !== 200 || !page.body || !Array.isArray(page.body.messages)) {
-      throw new Error(`La conversación devolvió HTTP ${page.status}.`);
+      throw new Error(`The conversation returned HTTP ${page.status}.`);
     }
     const messages = page.body.messages;
-    log(`Conversación de ${agent.name}: revisión ${page.body.revision ?? "?"}, ${messages.length} mensajes recientes`);
+    log(`Conversation for ${agent.name}: revision ${page.body.revision ?? "?"}, ${messages.length} recent messages`);
     for (const message of messages.slice(-5)) {
       log(`  [${message.author ?? message.source ?? "?"}] ${shorten(message.text, 140)}`);
     }
-    log("Prueba de concepto completada.");
+    log("Proof of concept complete.");
   } finally {
     debug("cleanup: closing session");
     session?.close();
@@ -354,11 +354,11 @@ export async function run(argv, log = console.log) {
   if (command === "verify") return commandVerify(args, log);
   if (command === "hosts") return commandHosts(args, log);
   if (command === "probe") return commandProbe(args, log);
-  log(`Uso:
+  log(`Usage:
   node poc/remote-poc.mjs login <email>
   node poc/remote-poc.mjs verify <code>
   node poc/remote-poc.mjs hosts
-  node poc/remote-poc.mjs probe [--host <nombre|id>] [--agent <nombre|id>] [--debug]`);
+  node poc/remote-poc.mjs probe [--host <name|id>] [--agent <name|id>] [--debug]`);
   if (command) process.exitCode = 2;
 }
 

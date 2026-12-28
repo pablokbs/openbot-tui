@@ -28,7 +28,7 @@ test("collectSnapshot reports the state, the detail and the counts", async (t) =
   const adaEntry = snapshot.agents[0];
   assert.equal(adaEntry.id, "agent-1");
   assert.equal(adaEntry.display, "working");
-  assert.match(adaEntry.detail, /trabajando 1m/u);
+  assert.match(adaEntry.detail, /working 1m/u);
   assert.deepEqual(adaEntry.pending, { prompts: 0, approvals: 0, browserTakeovers: 0 });
   assert.equal(adaEntry.osc.state, "working");
 
@@ -60,7 +60,7 @@ test("collectSnapshot keeps the list status when the pending route fails", async
   const snapshot = await collectSnapshot(api, {});
   const entry = snapshot.agents[0];
   assert.equal(entry.display, "needs-person");
-  assert.match(entry.detail, /sin detalle/u);
+  assert.match(entry.detail, /no detail/u);
   assert.equal(entry.osc.state, "blocked");
   assert.equal(entry.pendingError, "pending down");
 });

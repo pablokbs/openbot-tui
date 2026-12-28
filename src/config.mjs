@@ -2,6 +2,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { createTranslator, localeFromEnv, localeLabels, normalizeLocale, resolveLocale } from "./i18n.mjs";
 
 export const DISPLAY_STATUS_KEYS = ["ready", "working", "queued", "needs-person"];
 
@@ -72,16 +73,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   theme: "default",
   colors: {},
   color: true,
+  language: "en",
   glyphs: { ready: "✓", working: "◐", queued: "…", "needs-person": "▲" },
-  labels: {
-    title: "OpenBot Terminal",
-    ready: "listo",
-    working: "trabajando",
-    queued: "en cola",
-    "needs-person": "espera",
-    connected: "conectado",
-    disconnected: "sin conexión",
-  },
+  labels: localeLabels("en"),
   osc: { enabled: true, app: "openbot", title: "", agents: true },
   keys: {
     nextAgent: "tab",
@@ -121,63 +115,93 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function mergeKnown(defaults, input, prefix, warnings) {
+function mergeKnown(defaults, input, prefix, warnings, t) {
   if (input === undefined) return structuredClone(defaults);
   if (!isRecord(input)) {
-    warnings.push(`${prefix || "config"} debe ser un objeto; se usan los valores por defecto.`);
+    warnings.push(t("config.warningObject", { prefix: prefix || "config" }));
     return structuredClone(defaults);
   }
   const result = structuredClone(defaults);
   for (const [key, value] of Object.entries(input)) {
     if (!(key in defaults)) {
-      warnings.push(`Opción desconocida: ${prefix ? `${prefix}.` : ""}${key}.`);
+      warnings.push(t("config.warningUnknown", { option: `${prefix ? `${prefix}.` : ""}${key}` }));
       continue;
     }
     const fallback = defaults[key];
     if (isRecord(fallback)) {
-      result[key] = mergeKnown(fallback, value, prefix ? `${prefix}.${key}` : key, warnings);
+      result[key] = mergeKnown(fallback, value, prefix ? `${prefix}.${key}` : key, warnings, t);
     } else if (typeof fallback === typeof value) {
       result[key] = value;
     } else {
-      warnings.push(`${prefix ? `${prefix}.` : ""}${key} tiene un tipo inválido; se usa ${JSON.stringify(fallback)}.`);
+      warnings.push(
+        t("config.warningType", {
+          option: `${prefix ? `${prefix}.` : ""}${key}`,
+          fallback: JSON.stringify(fallback),
+        }),
+      );
     }
   }
   return result;
 }
 
 /** Merge user settings over defaults. Never throws on bad values; reports warnings instead. */
-export function normalizeConfig(input, base = DEFAULT_CONFIG) {
+export function normalizeConfig(input, base = DEFAULT_CONFIG, env = process.env) {
+  const inputRecord = isRecord(input) ? input : {};
+  const rawLanguage = "language" in inputRecord ? inputRecord.language : undefined;
+  let language;
+  if (rawLanguage !== undefined && normalizeLocale(rawLanguage) === null) {
+    language = "en";
+  } else {
+    language = resolveLocale(rawLanguage, env?.OPENBOT_TUI_LANG, base.language, "en");
+  }
+  const t = createTranslator(language);
   const warnings = [];
+  if (rawLanguage !== undefined && normalizeLocale(rawLanguage) === null) {
+    warnings.push(t("config.warningLanguage", { language: String(rawLanguage) }));
+  }
   let raw = input;
   let colorsInput;
   let hasColors = false;
+  let labelsInput;
+  let hasLabels = false;
   if (isRecord(input)) {
     // Color roles are free-form keys, so they bypass the fixed key merge.
-    const { colors, ...rest } = input;
+    const { colors, labels, language: _language, ...rest } = input;
     raw = rest;
     if ("colors" in input) {
       hasColors = true;
       colorsInput = colors;
     }
+    if ("labels" in input) {
+      hasLabels = true;
+      labelsInput = labels;
+    }
   }
-  const config = mergeKnown(base, raw ?? {}, "", warnings);
+  const baseWithLanguage = { ...base, language, labels: localeLabels(language) };
+  const config = mergeKnown(baseWithLanguage, raw ?? {}, "", warnings, t);
+  config.labels = localeLabels(language);
+  if (hasLabels && isRecord(labelsInput)) {
+    for (const [role, value] of Object.entries(labelsInput)) {
+      if (typeof value === "string") config.labels[role] = value;
+    }
+  }
   if (hasColors) {
     if (isRecord(colorsInput)) {
       const valid = {};
       for (const [role, value] of Object.entries(colorsInput)) {
         if (typeof value === "string") valid[role] = value;
-        else warnings.push(`colors.${role} debe ser un texto; se ignora.`);
+        else warnings.push(t("config.warningColorValue", { role }));
       }
       config.colors = valid;
     } else {
-      warnings.push("colors debe ser un objeto; se usan los colores del tema.");
+      warnings.push(t("config.warningColorsType"));
       config.colors = { ...(base.colors ?? {}) };
     }
   }
   if (!Number.isFinite(config.intervalMs)) config.intervalMs = DEFAULT_CONFIG.intervalMs;
   config.intervalMs = Math.min(60000, Math.max(250, Math.round(config.intervalMs)));
   if (!["auto", "dashboard", "single"].includes(config.layout)) {
-    warnings.push(`layout debe ser "auto", "dashboard" o "single"; se usa "auto".`);
+    warnings.push(t("config.warningLayout"));
     config.layout = "auto";
   }
   if (!Number.isFinite(config.sidebarWidth)) config.sidebarWidth = DEFAULT_CONFIG.sidebarWidth;
@@ -185,15 +209,15 @@ export function normalizeConfig(input, base = DEFAULT_CONFIG) {
   if (!Number.isFinite(config.transcriptLimit)) config.transcriptLimit = DEFAULT_CONFIG.transcriptLimit;
   config.transcriptLimit = Math.min(2000, Math.max(20, Math.round(config.transcriptLimit)));
   if (!(config.theme in THEMES)) {
-    warnings.push(`Tema desconocido "${config.theme}"; se usa "default".`);
+    warnings.push(t("config.warningTheme", { theme: config.theme }));
     config.theme = "default";
   }
   for (const key of DISPLAY_STATUS_KEYS) {
     if (typeof config.glyphs[key] !== "string") config.glyphs[key] = DEFAULT_CONFIG.glyphs[key];
-    if (typeof config.labels[key] !== "string") config.labels[key] = DEFAULT_CONFIG.labels[key];
+    if (typeof config.labels[key] !== "string") config.labels[key] = localeLabels(language)[key];
   }
   if (typeof config.osc.app !== "string" || !/^[A-Za-z0-9_.+-]{1,32}$/.test(config.osc.app)) {
-    warnings.push(`osc.app no es válido; se usa "openbot".`);
+    warnings.push(t("config.warningOscApp"));
     config.osc.app = "openbot";
   }
   return { config, warnings };
@@ -213,17 +237,23 @@ export function resolveColors(config, env = process.env) {
 
 export function loadConfig({ explicitPath, env = process.env, platform = process.platform } = {}) {
   const path = explicitPath || env.OPENBOT_TERMINAL_CONFIG || defaultConfigPath(env, platform);
+  const t = createTranslator(localeFromEnv(env));
   if (!existsSync(path)) {
-    if (explicitPath) throw new Error(`No existe el archivo de configuración: ${path}`);
-    return { config: normalizeConfig({}, DEFAULT_CONFIG).config, path, exists: false, warnings: [] };
+    if (explicitPath) throw new Error(t("config.notFound", { path }));
+    return {
+      config: normalizeConfig({}, DEFAULT_CONFIG, env).config,
+      path,
+      exists: false,
+      warnings: [],
+    };
   }
   let raw;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    throw new Error(`No se pudo leer la configuración ${path}: ${error.message}`);
+    throw new Error(t("config.readFailed", { path, message: error.message }));
   }
-  const { config, warnings } = normalizeConfig(raw, DEFAULT_CONFIG);
+  const { config, warnings } = normalizeConfig(raw, DEFAULT_CONFIG, env);
   return { config, path, exists: true, warnings };
 }
 
@@ -235,6 +265,7 @@ export function writeExampleConfig(path, { force = false } = {}) {
     layout: "auto",
     sidebarWidth: 30,
     theme: "default",
+    language: DEFAULT_CONFIG.language,
     color: true,
     colors: {},
     glyphs: DEFAULT_CONFIG.glyphs,

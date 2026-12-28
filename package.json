@@ -9,11 +9,12 @@
     "openbot-terminal": "./openbot-terminal.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=18"
   },
   "scripts": {
     "start": "node ./openbot-terminal.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "build:binary": "bun build --compile ./openbot-terminal.mjs --outfile ./dist/openbot-terminal --minify"
   },
   "repository": {
     "type": "git",

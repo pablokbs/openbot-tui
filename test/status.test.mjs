@@ -56,16 +56,16 @@ test("blockingRequest picks approvals first, then prompts, then takeovers", () =
 });
 
 test("blockedMessage describes approvals, questions and takeovers", () => {
-  assert.match(blockedMessage({ prompts: [], approvals: [{ command: "npm test\x1b[31m" }], browserTakeovers: [] }), /Permiso: npm test/);
+  assert.match(blockedMessage({ prompts: [], approvals: [{ command: "npm test\x1b[31m" }], browserTakeovers: [] }), /Permission: npm test/);
   assert.match(
     blockedMessage({ prompts: [{ questions: [{ id: "q", question: "¿Qué build?" }] }], approvals: [], browserTakeovers: [] }),
-    /Pregunta: ¿Qué build\?/,
+    /Question: ¿Qué build\?/,
   );
   assert.match(
     blockedMessage({ prompts: [{ requiresOpenBot: true, questions: [] }], approvals: [], browserTakeovers: [] }),
-    /Requiere abrir OpenBot/,
+    /Needs OpenBot to answer/,
   );
-  assert.match(blockedMessage({ prompts: [], approvals: [], browserTakeovers: [{ requestId: "t" }] }), /navegador/);
+  assert.match(blockedMessage({ prompts: [], approvals: [], browserTakeovers: [{ requestId: "t" }] }), /browser/);
 });
 
 test("displayStatus treats detached questions as not blocking", () => {
@@ -82,34 +82,34 @@ test("displayStatus treats detached questions as not blocking", () => {
 
 test("statusDetail shows elapsed time, queue size and blocked reason", () => {
   const now = Date.parse("2026-12-27T12:00:30.000Z");
-  assert.equal(statusDetail(agent({ status: "working", turnStartedAt: "2026-12-27T11:59:00.000Z" }), "working", empty(), now), "trabajando 1m");
-  assert.equal(statusDetail(agent({ status: "working", turnStartedAt: null }), "working", empty(), now), "trabajando");
-  assert.equal(statusDetail(agent({ queuedMessages: 3 }), "queued", empty(), now), "en cola (3)");
-  assert.equal(statusDetail(agent({ queuedMessages: 0 }), "queued", empty(), now), "en cola");
-  assert.equal(statusDetail(agent(), "ready", empty(), now), "listo");
+  assert.equal(statusDetail(agent({ status: "working", turnStartedAt: "2026-12-27T11:59:00.000Z" }), "working", empty(), now), "working 1m");
+  assert.equal(statusDetail(agent({ status: "working", turnStartedAt: null }), "working", empty(), now), "working");
+  assert.equal(statusDetail(agent({ queuedMessages: 3 }), "queued", empty(), now), "queued (3)");
+  assert.equal(statusDetail(agent({ queuedMessages: 0 }), "queued", empty(), now), "queued");
+  assert.equal(statusDetail(agent(), "ready", empty(), now), "ready");
   assert.match(
     statusDetail(agent(), "needs-person", { ...empty(), approvals: [{ command: "git push" }] }, now),
-    /^Permiso: git push/u,
+    /^Permission: git push/u,
   );
 });
 
 test("oscAgentState maps each OpenBot state to OSC 7501", () => {
-  assert.deepEqual(oscAgentState(agent(), empty(), {}), { state: "idle", msg: "Listo para trabajar" });
+  assert.deepEqual(oscAgentState(agent(), empty(), {}), { state: "idle", msg: "Ready to work" });
   assert.deepEqual(oscAgentState(agent({ status: "working", turnStartedAt: "2026-12-27T11:00:00Z" }), empty(), { now: 0 }), {
     state: "working",
-    msg: "Trabajando",
+    msg: "Working",
   });
   assert.deepEqual(oscAgentState(agent({ status: "working", queuedMessages: 2 }), empty(), {}), {
     state: "working",
-    msg: "Trabajando · 2 en cola",
+    msg: "Working · 2 queued",
   });
   assert.deepEqual(oscAgentState(agent({ status: "queued", queuedMessages: 2 }), empty(), {}), {
     state: "working",
-    msg: "En cola (2)",
+    msg: "Queued (2)",
   });
   assert.deepEqual(oscAgentState(agent({ status: "queued", queuedMessages: 0 }), empty(), {}), {
     state: "working",
-    msg: "En cola",
+    msg: "Queued",
   });
 });
 
@@ -128,7 +128,7 @@ test("oscAgentState maps approvals and questions to blocked kinds", () => {
     { ...empty(), prompts: [{ requestId: "p", questions: [{ id: "q", question: "¿Cuál build?" }] }] },
     {},
   );
-  assert.deepEqual(question, { state: "blocked", kind: "question", msg: "Pregunta: ¿Cuál build?" });
+  assert.deepEqual(question, { state: "blocked", kind: "question", msg: "Question: ¿Cuál build?" });
 
   const secret = oscAgentState(
     agent({ status: "needs-person" }),
@@ -154,7 +154,7 @@ test("oscAgentState shows done after work and error for failed deliveries", () =
   });
   assert.deepEqual(oscAgentState(agent(), empty(), { completed: true }, { showDone: false }), {
     state: "idle",
-    msg: "Listo para trabajar",
+    msg: "Ready to work",
   });
   assert.deepEqual(oscAgentState(agent(), empty(), { error: "Falló la tarea" }), { state: "error", msg: "Falló la tarea" });
   // A running turn wins over an old error or completion flag.
@@ -172,7 +172,7 @@ test("singleAgentRecords builds one root record with the agent title", () => {
   assert.equal(records[0].state, "working");
   assert.equal(records[0].app, "openbot");
   assert.equal(records[0].title, "OpenBot · Desarrollador");
-  assert.equal(records[0].msg, "Trabajando");
+  assert.equal(records[0].msg, "Working");
   const titled = singleAgentRecords(agent(), empty(), {}, {}, { app: "myapp", title: "Mi agente" });
   assert.equal(titled[0].title, "Mi agente");
   assert.equal(titled[0].app, "myapp");
@@ -184,7 +184,7 @@ test("dashboardRecords creates a root record and one child per agent", () => {
   const pending = new Map([[first.id, empty()], [second.id, empty()]]);
   const records = dashboardRecords([first, second], pending, new Map(), { app: "openbot", title: "OpenBot" });
   assert.equal(records.length, 3);
-  assert.deepEqual(records[0], { state: "working", msg: "1 trabajando", app: "openbot", title: "OpenBot" });
+  assert.deepEqual(records[0], { state: "working", msg: "1 working", app: "openbot", title: "OpenBot" });
   assert.equal(records[1].id, recordIdForAgent(first.id));
   assert.equal(records[1].title, "Desarrollador");
   assert.equal(records[1].state, "working");
@@ -214,7 +214,7 @@ test("dashboard root priority is blocked > working > error > done > idle", () =>
   metas.set("b", {});
   metas.set("a", { completed: true });
   records = dashboardRecords([a, b], pending, metas);
-  assert.deepEqual(records[0], { state: "done", msg: "1 terminaron", app: undefined, title: "OpenBot" });
+  assert.deepEqual(records[0], { state: "done", msg: "1 finished", app: undefined, title: "OpenBot" });
 
   a.status = "needs-person";
   pending.set("a", { ...empty(), approvals: [{ requestId: "a1", command: "make" }] });
@@ -222,7 +222,7 @@ test("dashboard root priority is blocked > working > error > done > idle", () =>
   assert.deepEqual(records[0], {
     state: "blocked",
     kind: "permission",
-    msg: "A: Permiso: make",
+    msg: "A: Permission: make",
     app: undefined,
     title: "OpenBot",
   });
@@ -231,18 +231,18 @@ test("dashboard root priority is blocked > working > error > done > idle", () =>
   a.status = "ready";
   metas.set("a", {});
   records = dashboardRecords([a, b], pending, metas);
-  assert.deepEqual(records[0], { state: "idle", msg: "2 agentes listos", app: undefined, title: "OpenBot" });
+  assert.deepEqual(records[0], { state: "idle", msg: "2 agents ready", app: undefined, title: "OpenBot" });
 
   records = dashboardRecords([], new Map(), new Map());
-  assert.deepEqual(records, [{ state: "idle", msg: "Sin agentes con Local scripts activados", app: undefined, title: "OpenBot" }]);
+  assert.deepEqual(records, [{ state: "idle", msg: "No agents with Local scripts enabled", app: undefined, title: "OpenBot" }]);
 });
 
 test("aggregateRoot counts a mix of states", () => {
   const root = aggregateRoot(
     [
       { agent: { name: "A" }, state: "blocked", kind: "question", msg: "Pregunta: ¿Sí?" },
-      { agent: { name: "B" }, state: "working", msg: "Trabajando" },
-      { agent: { name: "C" }, state: "idle", msg: "Listo" },
+      { agent: { name: "B" }, state: "working", msg: "Working" },
+      { agent: { name: "C" }, state: "idle", msg: "Ready" },
     ],
     3,
     { app: "app", title: "Título" },

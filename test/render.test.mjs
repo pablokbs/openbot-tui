@@ -98,10 +98,10 @@ test("header shows counts, connection and OSC state in dashboard mode", () => {
   const frame = renderFrame(makeView(), 100, 24);
   const header = stripAnsi(frame.lines[0]);
   assert.match(header, /OpenBot Terminal/u);
-  assert.match(header, /◐ 1 trabajando/u);
-  assert.match(header, /▲ 1 espera/u);
-  assert.match(header, /✓ 1 listo/u);
-  assert.match(header, /● conectado/u);
+  assert.match(header, /◐ 1 working/u);
+  assert.match(header, /▲ 1 waiting/u);
+  assert.match(header, /✓ 1 ready/u);
+  assert.match(header, /● connected/u);
   assert.match(header, /OSC 7501/u);
   assert.equal(displayWidth(frame.lines[0]), 100);
 });
@@ -109,7 +109,7 @@ test("header shows counts, connection and OSC state in dashboard mode", () => {
 test("header shows disconnected state and omits OSC when disabled", () => {
   const view = makeView({ connection: { ok: false, error: "sin red" }, oscEnabled: false });
   const header = stripAnsi(renderFrame(view, 100, 24).lines[0]);
-  assert.match(header, /○ sin conexión/u);
+  assert.match(header, /○ disconnected/u);
   assert.doesNotMatch(header, /OSC 7501/u);
 });
 
@@ -123,26 +123,26 @@ test("narrow header falls back to one plain line", () => {
 
 test("wide dashboard shows the sidebar, narrow panes hide it", () => {
   const wide = plain(renderFrame(makeView({ rawConfig: { sidebarWidth: 36 } }), 100, 24).lines);
-  assert.ok(wide.some((line) => line.includes("Agentes (3)")));
-  assert.ok(wide.some((line) => line.includes("Desarrollador") && line.includes("trabajando 1m")));
+  assert.ok(wide.some((line) => line.includes("Agents (3)")));
+  assert.ok(wide.some((line) => line.includes("Desarrollador") && line.includes("working 1m")));
   assert.ok(wide.some((line) => line.includes("Diseñador") && line.includes("▲")));
-  assert.ok(wide.some((line) => line.includes("Investigador") && line.includes("listo")));
+  assert.ok(wide.some((line) => line.includes("Investigador") && line.includes("ready")));
 
   const narrow = plain(renderFrame(makeView({ mode: "single" }), 60, 24).lines);
-  assert.ok(!narrow.some((line) => line.includes("Agentes (3)")));
+  assert.ok(!narrow.some((line) => line.includes("Agents (3)")));
   assert.ok(narrow.some((line) => line.includes("Desarrollador")));
   const wideSingle = plain(renderFrame(makeView({ mode: "single" }), 90, 24).lines);
   assert.ok(wideSingle[0].includes("Desarrollador") && wideSingle[0].includes("◐"));
   // Even in dashboard mode, very narrow panes drop the sidebar.
   const forced = plain(renderFrame(makeView({ mode: "dashboard" }), 60, 24).lines);
-  assert.ok(!forced.some((line) => line.includes("Agentes (3)")));
+  assert.ok(!forced.some((line) => line.includes("Agents (3)")));
 });
 
 test("single-mode header shows the selected agent and glyph", () => {
   const frame = renderFrame(makeView({ mode: "single", selectedId: "agent-2" }), 90, 24);
   const header = stripAnsi(frame.lines[0]);
   assert.match(header, /▲ Diseñador/u);
-  assert.doesNotMatch(header, /1 trabajando/u);
+  assert.doesNotMatch(header, /1 working/u);
 });
 
 test("sidebar windows around the selected agent and shows position", () => {
@@ -165,17 +165,17 @@ test("sidebar windows around the selected agent and shows position", () => {
   assert.match(sidebar, /Agente 29/u);
   assert.ok(sidebar.includes("30/30"));
   assert.doesNotMatch(sidebar, /Agente 0(?!\d)/u);
-  assert.match(sidebar, /30\/30 · Tab para cambiar/u);
+  assert.match(sidebar, /30\/30 · Tab to switch/u);
 });
 
 test("empty conversation shows a helpful message for each state", () => {
   const withAgents = plain(renderFrame(makeView(), 100, 24).lines).join("\n");
-  assert.match(withAgents, /No hay mensajes con Desarrollador todavía/u);
+  assert.match(withAgents, /No messages with Desarrollador yet\. Type below and press Enter\./u);
   const noAgents = plain(
     renderFrame(makeView({ agents: [], selectedId: null, mode: "single" }), 80, 20).lines,
   ).join("\n");
-  assert.match(noAgents, /No hay ningún agente con Local scripts activado/u);
-  assert.match(noAgents, /sin agente/u);
+  assert.match(noAgents, /No agent has Local scripts enabled/u);
+  assert.match(noAgents, /no agent/u);
 });
 
 test("transcript renders authors, statuses and the history banner", () => {
@@ -188,11 +188,11 @@ test("transcript renders authors, statuses and the history banner", () => {
   ];
   const lines = plain(renderFrame(makeView({ messages, historySupported: false }), 100, 30).lines);
   const text = lines.join("\n");
-  assert.match(text, /Tu versión de OpenBot no expone el historial/u);
+  assert.match(text, /Your version of OpenBot does not expose this agent's history/u);
   assert.match(text, /› Tú/u);
-  assert.match(text, /◆ Desarrollador · escribiendo…/u);
-  assert.match(text, /◆ Desarrollador · no enviado/u);
-  assert.match(text, /› Tú · enviando…/u);
+  assert.match(text, /◆ Desarrollador · typing…/u);
+  assert.match(text, /◆ Desarrollador · not sent/u);
+  assert.match(text, /› Tú · sending…/u);
   assert.match(text, /· Nota del sistema/u);
   assert.match(text, /Hola/u);
 });
@@ -221,8 +221,8 @@ test("long messages wrap inside the chat column and scroll with offset", () => {
 test("input box shows the placeholder, text, cursor and grows with new lines", () => {
   const empty = renderFrame(makeView({ mode: "single" }), 60, 20);
   const emptyText = plain(empty.lines).join("\n");
-  assert.match(emptyText, /Mensaje para Desarrollador/u);
-  assert.match(emptyText, /Escribí un mensaje y presioná Enter…/u);
+  assert.match(emptyText, /Message to Desarrollador/u);
+  assert.match(emptyText, /Type a message and press Enter…/u);
   assert.ok(empty.cursor);
   const cursorLine = stripAnsi(empty.lines[empty.cursor.row]);
   assert.ok(cursorLine.startsWith("│ › "));
@@ -258,9 +258,9 @@ test("readonly mode replaces the input box", () => {
   const config = normalizeConfig({ readonly: true }).config;
   const frame = renderFrame(makeView({ mode: "single", config }), 70, 20);
   const text = plain(frame.lines).join("\n");
-  assert.match(text, /Modo solo lectura/u);
+  assert.match(text, /Read-only mode/u);
   assert.equal(frame.cursor, null);
-  assert.doesNotMatch(text, /Mensaje para/u);
+  assert.doesNotMatch(text, /Message to/u);
 });
 
 test("prompt panel renders a single-choice question", () => {
@@ -292,7 +292,7 @@ test("prompt panel renders a single-choice question", () => {
   const frame = renderFrame(makeView({ mode: "single", prompt }), 70, 24);
   assertFrameInvariants(frame, 70, 24);
   const text = plain(frame.lines).join("\n");
-  assert.match(text, /Pregunta de Desarrollador/u);
+  assert.match(text, /Question from Desarrollador/u);
   assert.match(text, /Build/u);
   assert.match(text, /¿Cuál build querés\?/u);
   assert.match(text, /Solo se compila uno\./u);
@@ -300,7 +300,7 @@ test("prompt panel renders a single-choice question", () => {
   assert.match(text, /2\) Release/u);
   assert.match(text, /▸ +2\) Release/u);
   assert.match(text, /Con símbolos/u);
-  assert.match(text, /↑↓ elegir · 1-9 responder · Enter enviar · Esc posponer/u);
+  assert.match(text, /↑↓ choose · 1-9 answer · Enter send · Esc postpone/u);
   assert.equal(frame.cursor, null);
 });
 
@@ -325,11 +325,11 @@ test("prompt panel renders multi-select and question counters", () => {
     multiSelect: true,
   };
   const text = plain(renderFrame(makeView({ mode: "single", prompt }), 70, 26).lines).join("\n");
-  assert.match(text, /Pregunta de Desarrollador \(2\/2\)/u);
+  assert.match(text, /Question from Desarrollador \(2\/2\)/u);
   assert.match(text, /\[x\] Lunes/u);
   assert.match(text, /\[ \] Martes/u);
   assert.match(text, /\[x\] Miércoles/u);
-  assert.match(text, /↑↓ mover · Espacio marcar · Enter enviar · Esc posponer/u);
+  assert.match(text, /↑↓ move · Space toggle · Enter send · Esc postpone/u);
 });
 
 test("prompt panel renders typed answers with a cursor", () => {
@@ -352,7 +352,7 @@ test("prompt panel renders typed answers with a cursor", () => {
   const text = plain(frame.lines).join("\n");
   assert.match(text, /¿Por qué\?/u);
   assert.match(text, /› porque▏ sí/u);
-  assert.match(text, /Enter responder · Esc posponer/u);
+  assert.match(text, /Enter answer · Esc postpone/u);
   assert.ok(frame.cursor);
   const cursorLine = stripAnsi(frame.lines[frame.cursor.row]);
   assert.equal(cursorLine.indexOf("▏"), frame.cursor.col);
@@ -374,8 +374,8 @@ test("prompt panel explains requests that need OpenBot", () => {
   };
   const frame = renderFrame(makeView({ mode: "single", prompt }), 70, 20);
   const text = plain(frame.lines).join("\n");
-  assert.match(text, /Respondela\s+desde OpenBot/u);
-  assert.match(text, /Esc para posponer/u);
+  assert.match(text, /Answer it\s+from OpenBot/u);
+  assert.match(text, /Esc to postpone/u);
   assert.equal(frame.cursor, null);
 });
 
@@ -393,20 +393,20 @@ test("approval panel shows full details and decision keys", () => {
   const frame = renderFrame(makeView({ mode: "single", approval }), 80, 26);
   assertFrameInvariants(frame, 80, 26);
   const text = plain(frame.lines).join("\n");
-  assert.match(text, /Permiso requerido por Desarrollador/u);
-  assert.match(text, /Tipo: command/u);
-  assert.match(text, /Comando: git push --force\[31m origin main/u);
-  assert.match(text, /Carpeta: \/home\/ada\/proyecto/u);
-  assert.match(text, /Motivo: Publicar la rama/u);
-  assert.match(text, /Escribe en: \/home\/ada\/proyecto/u);
-  assert.match(text, /Permisos: \{"network":true\}/u);
-  assert.match(text, /\[A\] Aprobar/u);
-  assert.match(text, /\[R\] Rechazar/u);
-  assert.match(text, /\[Esc\] Posponer/u);
-  assert.match(text, /A aprobar · R rechazar · Esc posponer/u);
+  assert.match(text, /Permission required by Desarrollador/u);
+  assert.match(text, /Type: command/u);
+  assert.match(text, /Command: git push --force\[31m origin main/u);
+  assert.match(text, /Folder: \/home\/ada\/proyecto/u);
+  assert.match(text, /Reason: Publicar la rama/u);
+  assert.match(text, /Writes in: \/home\/ada\/proyecto/u);
+  assert.match(text, /Permissions: \{"network":true\}/u);
+  assert.match(text, /\[A\] Approve/u);
+  assert.match(text, /\[R\] Reject/u);
+  assert.match(text, /\[Esc\] Postpone/u);
+  assert.match(text, /A approve · R reject · Esc postpone/u);
   assert.equal(frame.cursor, null);
   // No input box while a decision is pending.
-  assert.doesNotMatch(text, /Mensaje para/u);
+  assert.doesNotMatch(text, /Message to/u);
 });
 
 test("hidden prompts and approvals show reminder lines", () => {
@@ -417,10 +417,10 @@ test("hidden prompts and approvals show reminder lines", () => {
   };
   const view = makeView({ mode: "single", pendingForSelected: pending, hideApproval: true, hidePrompt: true });
   const text = plain(renderFrame(view, 80, 24).lines).join("\n");
-  assert.match(text, /Hay 1 pregunta\(s\) esperando · Ctrl\+G para responder/u);
-  assert.match(text, /Hay 1 permiso\(s\) esperando · Ctrl\+A para revisar/u);
+  assert.match(text, /▲ 1 question\(s\) waiting · Ctrl\+G to answer/u);
+  assert.match(text, /▲ 1 permission\(s\) waiting · Ctrl\+A to review/u);
   // With both kinds pending, the footer points to approvals first.
-  assert.match(text, /1 permiso\(s\) pendiente\(s\) · Ctrl\+A/u);
+  assert.match(text, /1 pending permission\(s\) · Ctrl\+A/u);
 
   const promptOnly = makeView({
     mode: "single",
@@ -428,7 +428,7 @@ test("hidden prompts and approvals show reminder lines", () => {
     hidePrompt: true,
   });
   const promptText = plain(renderFrame(promptOnly, 80, 24).lines).join("\n");
-  assert.match(promptText, /1 pregunta\(s\) pendiente\(s\) · Ctrl\+G/u);
+  assert.match(promptText, /1 pending question\(s\) · Ctrl\+G/u);
 });
 
 test("toasts, connection errors and sending indicators appear above the input", () => {
@@ -442,8 +442,8 @@ test("toasts, connection errors and sending indicators appear above the input", 
   assertFrameInvariants(frame, 70, 24);
   const text = plain(frame.lines).join("\n");
   assert.match(text, /Mensaje enviado/u);
-  assert.match(text, /Enviando…/u);
-  assert.match(text, /Sin conexión: OpenBot no responde/u);
+  assert.match(text, /Sending…/u);
+  assert.match(text, /No connection: OpenBot no responde/u);
 
   const errored = plain(
     renderFrame(makeView({ mode: "single", toast: { text: "Falló", tone: "error" } }), 70, 24).lines,
@@ -481,15 +481,67 @@ test("default theme colors are applied when color is enabled", () => {
 });
 
 test("footer hints change with mode and readonly", () => {
-  const dashboard = plain(renderFrame(makeView(), 100, 24).lines).at(-1);
-  assert.match(dashboard, /Tab agente/u);
+  const dashboard = plain(renderFrame(makeView(), 140, 24).lines).at(-1);
+  assert.match(dashboard, /Tab agent/u);
   assert.match(dashboard, /Ctrl\+B panel/u);
-  assert.match(dashboard, /Ctrl\+C salir/u);
-  const single = plain(renderFrame(makeView({ mode: "single" }), 100, 24).lines).at(-1);
-  assert.match(single, /Tab cambiar agente \(3\)/u);
+  assert.match(dashboard, /Ctrl\+C quit/u);
+  const single = plain(renderFrame(makeView({ mode: "single" }), 140, 24).lines).at(-1);
+  assert.match(single, /Tab switch agent \(3\)/u);
   const one = plain(
-    renderFrame(makeView({ mode: "single", agents: [AGENTS[0]] }), 100, 24).lines,
+    renderFrame(makeView({ mode: "single", agents: [AGENTS[0]] }), 140, 24).lines,
   ).at(-1);
-  assert.match(one, /PgUp\/PgDn scroll · Ctrl\+C salir/u);
-  assert.doesNotMatch(one, /Tab cambiar/u);
+  assert.match(one, /PgUp\/PgDn scroll · Ctrl\+V screenshot · Ctrl\+C quit/u);
+  assert.doesNotMatch(one, /Tab switch/u);
+});
+
+test("thinking renders as a compact dim block, separate from final answers", () => {
+  const view = makeView({
+    messages: [
+      {
+        id: "thinking:turn-1",
+        kind: "thinking",
+        role: "assistant",
+        label: "Desarrollador",
+        text: "First thought\nSecond thought",
+        items: ["First thought", "Second thought"],
+        streaming: true,
+      },
+      {
+        id: "answer-1",
+        role: "assistant",
+        label: "Desarrollador",
+        text: "Final answer",
+      },
+    ],
+  });
+  const frame = renderFrame(view, 100, 30);
+  const text = plain(frame.lines).join("\n");
+  assert.match(text, /⋯ Thinking · typing…/u);
+  assert.match(text, /First thought/u);
+  assert.match(text, /Second thought/u);
+  assert.match(text, /◆ Desarrollador/u);
+  assert.match(text, /Final answer/u);
+  assert.ok(frame.lines.some((line) => stripAnsi(line).includes("⋯ Thinking") && line.includes("\x1b[2m")));
+  const finalLine = frame.lines.find((line) => stripAnsi(line).includes("◆ Desarrollador"));
+  assert.ok(finalLine.includes("\x1b[1m"));
+  // The thinking paragraph is more compact than a regular message heading.
+  assert.ok(!frame.lines.some((line) => stripAnsi(line).includes("◆ Desarrollador · typing")));
+});
+
+test("attachments render under their message and in the input", () => {
+  const view = makeView({
+    messages: [
+      {
+        id: "m1",
+        role: "user",
+        label: "You",
+        text: "",
+        attachments: [{ id: "att-1", name: "screenshot.png", size: 2048, kind: "image" }],
+      },
+    ],
+    attachments: [{ localId: "a1", name: "shot.png", size: 130 * 1024, mimeType: "image/png" }],
+  });
+  const text = plain(renderFrame(view, 100, 30).lines).join("\n");
+  assert.match(text, /⎙ screenshot\.png \(2\.0 KB\)/u);
+  assert.match(text, /shot\.png/u);
 });

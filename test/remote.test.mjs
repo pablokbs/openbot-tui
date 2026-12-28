@@ -65,7 +65,7 @@ test("CLI account commands sign in and list remote servers", async (t) => {
 
   const login = makeIo(env);
   assert.equal(await main(["login", ACCOUNT_EMAIL], login), 0);
-  assert.match(login.out, new RegExp(`Código enviado a ${ACCOUNT_EMAIL}`, "u"));
+  assert.match(login.out, new RegExp(`Code sent to ${ACCOUNT_EMAIL}`, "u"));
   assert.match(login.out, /openbot-terminal verify/u);
   const pending = JSON.parse(await readFile(authFile, "utf8"));
   assert.equal(pending.email, ACCOUNT_EMAIL);
@@ -78,7 +78,7 @@ test("CLI account commands sign in and list remote servers", async (t) => {
 
   const verify = makeIo(env);
   assert.equal(await main(["verify", LOGIN_CODE], verify), 0);
-  assert.match(verify.out, /Sesión iniciada/u);
+  assert.match(verify.out, /Signed in as/u);
   const signedIn = JSON.parse(await readFile(authFile, "utf8"));
   assert.equal(signedIn.sessionToken, SESSION_TOKEN);
   assert.equal(signedIn.user.email, ACCOUNT_EMAIL);
@@ -101,9 +101,9 @@ test("account helpers reject an ambiguous server choice without connecting", () 
   ];
   assert.equal(selectRemoteHost(hosts, "casa").hostId, "host-1");
   assert.equal(selectRemoteHost(hosts, "host-2").name, "Oficina");
-  assert.throws(() => selectRemoteHost(hosts, "servidor"), /No se encontró/u);
-  assert.throws(() => selectRemoteHost(hosts, undefined), /Elegí uno con --server/u);
-  assert.throws(() => selectRemoteHost(hosts, "a"), /coincide con varios/u);
+  assert.throws(() => selectRemoteHost(hosts, "servidor"), /was not found/u);
+  assert.throws(() => selectRemoteHost(hosts, undefined), /Choose one with --server/u);
+  assert.throws(() => selectRemoteHost(hosts, "a"), /matches several servers/u);
 });
 
 test("connectRemoteApi speaks protocol 10 and adapts Team API routes", async (t) => {
@@ -224,6 +224,49 @@ test("CLI status --server reports a missing account session", async (t) => {
   const io = makeIo(env);
   const code = await main(["status", "--server", HOST_NAME], io);
   assert.equal(code, 5);
-  assert.match(io.err, /No hay sesión de cuenta/u);
+  assert.match(io.err, /No account session/u);
   assert.deepEqual(fakeErrors, []);
+});
+
+test("connectRemoteApi uploads a screenshot over the files channel and sends it", async (t) => {
+  const harness = await createHarness();
+  const { env } = await setupRemoteEnvironment(harness, t);
+  await signIn(env);
+  const api = await connectRemoteApi({ serverRef: HOST_NAME, env, platform: "linux" });
+  try {
+    const bytes = Buffer.alloc(130 * 1024, 0x5a);
+    const attachment = await api.uploadAttachment({
+      name: "screenshot.png",
+      mimeType: "image/png",
+      bytes,
+    });
+    assert.equal(attachment.id, "att-1");
+    assert.equal(attachment.name, "screenshot.png");
+    assert.equal(attachment.mimeType, "image/png");
+    assert.equal(attachment.kind, "image");
+    assert.equal(attachment.size, bytes.length);
+    assert.equal(harness.state.uploads.length, 1);
+    assert.equal(harness.state.uploads[0].complete, true);
+    assert.equal(harness.state.fileChunkBytes, bytes.length);
+    assert.deepEqual(harness.state.uploads[0].bytes, bytes);
+
+    const receipt = await api.sendMessage("agent-1", "", undefined, {
+      attachmentDraftIds: [attachment.id],
+    });
+    assert.equal(receipt.messageId, "message-sent-1");
+    assert.deepEqual(harness.state.sentMessages, [
+      { agentId: "agent-1", text: "", attachmentDraftIds: ["att-1"] },
+    ]);
+    const uploadRequest = harness.state.requests.find((request) => request.path.startsWith("/v1/attachments"));
+    assert.ok(uploadRequest);
+    assert.equal(uploadRequest.method, "POST");
+    assert.equal(uploadRequest.body, null);
+    assert.equal(uploadRequest.bodyTransferId, harness.state.uploads[0].transferId);
+    assert.equal(uploadRequest.contentType, "image/png");
+    assert.match(uploadRequest.path, /name=screenshot\.png/u);
+    assert.match(uploadRequest.path, /mime=image%2Fpng/u);
+    assert.deepEqual(fakeErrors, []);
+  } finally {
+    await api.close();
+  }
 });

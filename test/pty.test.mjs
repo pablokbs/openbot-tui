@@ -90,7 +90,7 @@ test("the status command prints a table without a terminal", async (t) => {
   t.after(() => fake.stop());
   fake.addAgent({ id: "agent-1", name: "Ada", status: "ready" });
   const result = await runInPty(["status", "--automation-dir", fake.directory], { waitMs: 800 });
-  assert.match(result.out, /AGENTE/u);
+  assert.match(result.out, /AGENT/u);
   assert.match(result.out, /Ada/u);
 });
 
@@ -110,5 +110,5 @@ test("the config file is read and a missing OpenBot is reported", async (t) => {
   await writeFile(path, JSON.stringify({ theme: "mono", layout: "single", intervalMs: 500 }));
   const result = await runInPty(["status", "--config", path, "--automation-dir", "/definitely/missing"], { waitMs: 900 });
   // The pseudo terminal merges stderr into stdout.
-  assert.match(result.out, /OpenBot no est/u);
+  assert.match(result.out, /OpenBot is not running/u);
 });

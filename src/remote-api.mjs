@@ -10,6 +10,7 @@ import {
 } from "./remote/account.mjs";
 import { requestRelayGrant } from "./remote/signal.mjs";
 import { TeamRelayClient, TeamSession } from "./remote/transport.mjs";
+import { createTranslator, localeFromEnv } from "./i18n.mjs";
 
 // Team protocol 10. An empty `absent` list makes the host treat the client as
 // compatible with every baseline capability up to protocol 9, plus the v10
@@ -20,8 +21,8 @@ export const REMOTE_CAPABILITIES = Object.freeze([
   "pending-approval-v1",
 ]);
 
-function rpcError(method, path, status, body) {
-  let message = `El servidor remoto respondió HTTP ${status} para ${method} ${path}.`;
+function rpcError(method, path, status, body, t) {
+  let message = t("api.httpError", { status, method, path });
   if (typeof body?.error === "string") message = body.error;
   else if (body?.error && typeof body.error === "object") {
     message = body.error.message || body.error.code || message;
@@ -34,11 +35,12 @@ function rpcError(method, path, status, body) {
 }
 
 export class RemoteOpenBotApi {
-  constructor({ session, signalSocket = null, endSession = async () => {}, debug = () => {} }) {
+  constructor({ session, signalSocket = null, endSession = async () => {}, debug = () => {}, t } = {}) {
     this.session = session;
     this.signalSocket = signalSocket;
     this.endSession = endSession;
     this.debug = debug;
+    this.t = t ?? createTranslator(localeFromEnv());
     this.connection = null;
     this.supportsDelivery = false;
     this.server = null;
@@ -55,10 +57,10 @@ export class RemoteOpenBotApi {
   #snapshotPromise;
   #snapshotFailedAt;
 
-  async #rpc(method, path, { body = null, timeoutMs = 30_000 } = {}) {
+  async #rpc(method, path, { body = null, timeoutMs = 30_000, ...options } = {}) {
     let response;
     try {
-      response = await this.session.request(method, path, body, timeoutMs);
+      response = await this.session.request(method, path, body, timeoutMs, options);
     } catch (error) {
       throw new ApiError(error instanceof Error ? error.message : String(error), {
         code: error?.code ?? "remote",
@@ -67,12 +69,12 @@ export class RemoteOpenBotApi {
     }
     const status = response?.status;
     if (typeof status !== "number") {
-      throw new ApiError(`El servidor remoto devolvió una respuesta inválida para ${method} ${path}.`, {
+      throw new ApiError(this.t("remote.invalidResponse", { method, path }), {
         code: "protocol",
       });
     }
     if (status >= 200 && status < 300) return response.body;
-    throw rpcError(method, path, status, response.body);
+    throw rpcError(method, path, status, response.body, this.t);
   }
 
   async #latestSnapshot({ maxAgeMs = 750, timeoutMs = 8_000 } = {}) {
@@ -200,9 +202,11 @@ export class RemoteOpenBotApi {
     return { ...response, messages };
   }
 
-  async sendMessage(agentId, text) {
+  async sendMessage(agentId, text, clientMessageId, { attachmentDraftIds } = {}) {
+    const body = { text };
+    if (Array.isArray(attachmentDraftIds) && attachmentDraftIds.length > 0) body.attachmentDraftIds = attachmentDraftIds;
     const receipt = await this.#rpc("POST", `${agentPath(agentId)}/messages`, {
-      body: { text },
+      body,
       timeoutMs: 30_000,
     });
     const deliveries = Array.isArray(receipt?.deliveries)
@@ -214,8 +218,32 @@ export class RemoteOpenBotApi {
     return { ...receipt, deliveries };
   }
 
+  async uploadAttachment({ name, mimeType = "application/octet-stream", bytes }) {
+    if (!this.session || typeof this.session.uploadFile !== "function") {
+      throw new ApiError(this.t("api.attachmentsUnsupported"), { status: 400, code: "unsupported" });
+    }
+    let transferId;
+    try {
+      transferId = await this.session.uploadFile({ name, mimeType, bytes });
+    } catch (error) {
+      throw new ApiError(error instanceof Error ? error.message : String(error), {
+        code: error?.code ?? "remote",
+      });
+    }
+    const query = `?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mimeType)}`;
+    const attachment = await this.#rpc("POST", `/v1/attachments${query}`, {
+      bodyTransferId: transferId,
+      contentType: mimeType,
+      timeoutMs: 60_000,
+    });
+    if (!attachment || typeof attachment.id !== "string" || !attachment.id) {
+      throw new ApiError(this.t("api.remoteAttachmentInvalid"), { code: "protocol" });
+    }
+    return attachment;
+  }
+
   async getDelivery() {
-    throw new ApiError("El seguimiento de entregas no está disponible en remoto.", {
+    throw new ApiError(this.t("remote.deliveryUnsupported"), {
       status: 404,
       code: "unsupported",
     });
@@ -262,12 +290,14 @@ export async function connectRemoteApi({
   platform = process.platform,
   fetchImpl = globalThis.fetch,
   debug = () => {},
+  t: providedT,
 } = {}) {
-  const options = { env, platform, fetchImpl };
+  const t = providedT ?? createTranslator(localeFromEnv(env));
+  const options = { env, platform, fetchImpl, t };
   const token = await requireAccountToken(options);
   const hosts = await listRemoteHosts(options);
-  const host = selectRemoteHost(hosts, serverRef);
-  const identity = await readOrCreateRemoteIdentity({ env, platform });
+  const host = selectRemoteHost(hosts, serverRef, t);
+  const identity = await readOrCreateRemoteIdentity({ env, platform, t });
   debug(`remote: server ${host.name} (${host.hostId})`);
   const started = await accountFetch("/v2/remote/sessions/", {
     ...options,
@@ -277,7 +307,7 @@ export async function connectRemoteApi({
   });
   const sessionId = started?.sessionId;
   if (typeof sessionId !== "string") {
-    const error = new Error("El directorio no devolvió una sesión remota.");
+    const error = new Error(t("remote.invalidSession"));
     error.code = "session_failed";
     throw error;
   }
@@ -296,7 +326,7 @@ export async function connectRemoteApi({
       token,
       method: "POST",
     }).catch(() => {});
-    throw new Error("El directorio no devolvió un ticket de Signal.");
+    throw new Error(t("remote.invalidTicket"));
   }
 
   let signalSocket = null;
@@ -307,6 +337,7 @@ export async function connectRemoteApi({
       signalUrl: signalTicket.signalUrl,
       ticket: signalTicket.ticket,
       debug,
+      t,
     });
     signalSocket = grant.socket;
     relay = new TeamRelayClient({
@@ -333,6 +364,7 @@ export async function connectRemoteApi({
       session,
       signalSocket,
       debug,
+      t,
       endSession: () =>
         accountFetch(`/v2/remote/sessions/${encodeURIComponent(sessionId)}/end`, {
           ...options,

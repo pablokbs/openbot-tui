@@ -2,7 +2,7 @@
 // Adapted from the transport proof of concept tests.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +186,9 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
     eventSequence: 0,
     eventAcks: [],
     sentMessages: [],
+    uploads: [],
+    attachments: [],
+    fileChunkBytes: 0,
     promptResponses: [],
     approvalResponses: [],
     snapshot: {
@@ -290,7 +293,7 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
     sendHostText(connection, keys, JSON.stringify(frame), 1);
   }
 
-  function routeTeamApi(method, path, body) {
+  function routeTeamApi(method, path, body, payload = {}) {
     const url = new URL(path, "http://host.test");
     if (method === "GET" && url.pathname === "/v1/compatibility") {
       return {
@@ -394,10 +397,34 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
       assert(state.largeResponseBytes > MAX_FRAME_PAYLOAD, "test response must need fragmentation");
       return { status: 200, body };
     }
+    if (method === "POST" && url.pathname === "/v1/attachments") {
+      assert.equal(payload.body, null);
+      const transferId = payload.bodyTransferId;
+      const upload = state.uploads.find((item) => item.transferId === transferId && item.complete);
+      if (!upload) return { status: 404, body: { error: "attachment_not_found", message: "Unknown transfer." } };
+      const mimeType = url.searchParams.get("mime") || upload.mimeType;
+      const name = url.searchParams.get("name") || upload.name;
+      const attachment = {
+        id: `att-${state.attachments.length + 1}`,
+        name,
+        size: upload.bytes.length,
+        kind: mimeType.startsWith("image/") ? "image" : "file",
+        mimeType,
+        previewKind: mimeType.startsWith("image/") ? "image" : "file",
+        previewUrl: `https://files.openbot.test/${state.attachments.length + 1}/${encodeURIComponent(name)}`,
+      };
+      state.attachments.push(attachment);
+      return { status: 201, body: attachment };
+    }
     const messages = url.pathname.match(/^\/v1\/agents\/([^/]+)\/messages$/u);
     if (method === "POST" && messages) {
       const agentId = decodeURIComponent(messages[1]);
       assert.equal(typeof body?.text, "string");
+      if (Array.isArray(body.attachmentDraftIds)) {
+        for (const id of body.attachmentDraftIds) {
+          assert(state.attachments.some((item) => item.id === id), `unknown attachment draft ${id}`);
+        }
+      }
       state.sentMessages.push({ agentId, ...body });
       return {
         status: 200,
@@ -477,6 +504,94 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
   let relayPhase = "grant";
   let relayKeys = null;
   let hostConnection = null;
+  const inboundFrames = new Map();
+
+  function handleFileControl(connection, keys, frame) {
+    if (frame.type === "file-open") {
+      assert.equal(typeof frame.transferId, "string");
+      assert.equal(typeof frame.name, "string");
+      assert.equal(typeof frame.mimeType, "string");
+      assert(Number.isSafeInteger(frame.size) && frame.size >= 0);
+      assert.match(frame.sha256, /^[0-9a-f]{64}$/u);
+      state.uploads.push({
+        transferId: frame.transferId,
+        name: frame.name,
+        mimeType: frame.mimeType,
+        size: frame.size,
+        sha256: frame.sha256,
+        bytes: Buffer.alloc(0),
+        complete: false,
+      });
+      sendHostText(
+        connection,
+        keys,
+        JSON.stringify({ version: 2, type: "file-ack", transferId: frame.transferId, receivedThrough: 0 }),
+        2,
+      );
+      return;
+    }
+    if (frame.type === "file-complete") {
+      const upload = state.uploads.find((item) => item.transferId === frame.transferId);
+      assert(upload, "file-complete for unknown transfer");
+      assert.equal(upload.bytes.length, upload.size);
+      assert.equal(createHash("sha256").update(upload.bytes).digest("hex"), upload.sha256);
+      upload.complete = true;
+      return;
+    }
+    throw new Error(`Unexpected files control frame: ${frame.type}`);
+  }
+
+  function handleFileChunk(connection, keys, buffer) {
+    assert(buffer.length >= 10, "file chunk is too short");
+    assert.equal(buffer[0], 2);
+    const idLength = buffer[1];
+    assert(idLength > 0 && buffer.length >= 10 + idLength);
+    const transferId = buffer.subarray(2, 2 + idLength).toString("utf8");
+    const offset = Number(buffer.readBigUInt64BE(2 + idLength));
+    const chunk = buffer.subarray(10 + idLength);
+    const upload = state.uploads.find((item) => item.transferId === transferId);
+    assert(upload, "file chunk for unknown transfer");
+    assert.equal(offset, upload.bytes.length, "file chunks must be contiguous");
+    assert(offset + chunk.length <= upload.size);
+    upload.bytes = Buffer.concat([upload.bytes, chunk]);
+    state.fileChunkBytes += chunk.length;
+    sendHostText(
+      connection,
+      keys,
+      JSON.stringify({
+        version: 2,
+        type: "file-ack",
+        transferId,
+        receivedThrough: upload.bytes.length,
+      }),
+      2,
+    );
+  }
+
+  function handleFileBinaryFrame(connection, keys, payload) {
+    assert(payload.length >= FRAME_HEADER_BYTES, "binary payload frame is too short");
+    assert.equal(payload.readUInt32BE(0), 0x4f425732);
+    const messageId = payload.readUInt32BE(4);
+    const totalBytes = payload.readUInt32BE(8);
+    const offset = payload.readUInt32BE(12);
+    const type = payload[16];
+    const chunk = payload.subarray(FRAME_HEADER_BYTES);
+    assert.equal(type, 2, "files channel binary payloads must use FRAME_BINARY");
+    let assembly = inboundFrames.get(messageId);
+    if (offset === 0) {
+      assembly = { bytes: Buffer.alloc(totalBytes), received: 0, totalBytes };
+      inboundFrames.set(messageId, assembly);
+    }
+    assert(assembly, "binary payload must start at offset 0");
+    assert.equal(offset, assembly.received);
+    chunk.copy(assembly.bytes, offset);
+    assembly.received += chunk.length;
+    assert(assembly.received <= assembly.totalBytes);
+    if (assembly.received === assembly.totalBytes) {
+      inboundFrames.delete(messageId);
+      handleFileChunk(connection, keys, assembly.bytes);
+    }
+  }
 
   function handleHostRecord(connection, keys, record) {
     const header = record[0];
@@ -491,9 +606,18 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
     }
     if (header === 253) return;
     const channelIndex = header & 127;
-    assert.equal(Boolean(header & TEXT), true, "client records are expected as text");
+    const isText = Boolean(header & TEXT);
+    if (channelIndex === 2 && !isText) {
+      handleFileBinaryFrame(connection, keys, record.subarray(1));
+      return;
+    }
+    assert.equal(isText, true, "client control records are expected as text");
     const frame = JSON.parse(record.subarray(1).toString("utf8"));
     assert.equal(frame.version, 2);
+    if (channelIndex === 2) {
+      handleFileControl(connection, keys, frame);
+      return;
+    }
     if (channelIndex === 1) {
       if (frame.type === "event-control") {
         assert.equal(frame.control?.type, "runtime-snapshot-request");
@@ -590,10 +714,12 @@ export async function createHarness({ signingIdentity = null, relayAvailable = t
         method: frame.payload.method,
         path: frame.payload.path,
         body: frame.payload.body,
+        bodyTransferId: frame.payload.bodyTransferId ?? null,
+        contentType: frame.payload.contentType ?? null,
         capabilities: frame.payload.capabilities.slice(),
         absent: frame.payload.absent ?? null,
       });
-      const result = routeTeamApi(frame.payload.method, frame.payload.path, frame.payload.body);
+      const result = routeTeamApi(frame.payload.method, frame.payload.path, frame.payload.body, frame.payload);
       sendHostText(
         connection,
         keys,

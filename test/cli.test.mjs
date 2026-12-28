@@ -115,7 +115,7 @@ test("resolveAgent finds an agent by id or unique name", () => {
   assert.throws(() => resolveAgent(agents, "Zoe"), UsageError);
   assert.throws(() => resolveAgent(agents, ""), UsageError);
   const twins = [...agents, { id: "agent-3", name: "Rex" }];
-  assert.throws(() => resolveAgent(twins, "rex"), /Hay 2 agentes/u);
+  assert.throws(() => resolveAgent(twins, "rex"), /2 agents are named/u);
 });
 
 test("formatStatusTable writes a table with the agent states", () => {
@@ -128,23 +128,23 @@ test("formatStatusTable writes a table with the agent states", () => {
         id: "agent-1",
         name: "Ada",
         display: "ready",
-        detail: "listo",
+        detail: "ready",
         pending: { prompts: 0, approvals: 0, browserTakeovers: 0 },
       },
       {
         id: "agent-2",
         name: "Rex",
         display: "needs-person",
-        detail: "Permiso: npm test",
+        detail: "Permission: npm test",
         pending: { prompts: 0, approvals: 1, browserTakeovers: 0 },
       },
     ],
   };
   const table = formatStatusTable(snapshot, config, colors);
-  assert.match(table, /AGENTE/u);
+  assert.match(table, /AGENT/u);
   assert.match(table, /Ada/u);
   assert.match(table, /Rex/u);
-  assert.match(table, /1 permiso/u);
+  assert.match(table, /1 permission/u);
   // NO_COLOR removes the colors but keeps the bold attribute.
   assert.doesNotMatch(table, /\x1b\[(?:3[0-7]|9[0-7]|38;|48;)/u);
   assert.match(table, /\x1b\[1m/u);
@@ -157,10 +157,10 @@ test("main shows the version and the help text", async () => {
   const help = makeIo();
   assert.equal(await main(["help"], help), 0);
   assert.match(help.out, /openbot-terminal/u);
-  assert.match(help.out, /watch <agente>/u);
+  assert.match(help.out, /watch <agent>/u);
   const unknown = makeIo();
   assert.equal(await main(["--nope"], unknown), 2);
-  assert.match(unknown.err, /Opción desconocida/u);
+  assert.match(unknown.err, /Unknown option/u);
 });
 
 test("config path, init and show work without OpenBot", async () => {
@@ -172,14 +172,14 @@ test("config path, init and show work without OpenBot", async () => {
 
     const initIo = makeIo({ env: { OPENBOT_TERMINAL_CONFIG: path } });
     assert.equal(await main(["config", "init"], initIo), 0);
-    assert.match(initIo.out, /Configuración creada/u);
+    assert.match(initIo.out, /Configuration created/u);
     const written = JSON.parse(await readFile(path, "utf8"));
     assert.equal(written.layout, "auto");
     assert.equal(written.osc.app, "openbot");
 
     const again = makeIo({ env: { OPENBOT_TERMINAL_CONFIG: path } });
     assert.equal(await main(["config", "init"], again), 1);
-    assert.match(again.err, /Ya existe/u);
+    assert.match(again.err, /already exists/u);
     const forced = makeIo({ env: { OPENBOT_TERMINAL_CONFIG: path } });
     assert.equal(await main(["config", "init", "--force"], forced), 0);
 
@@ -191,7 +191,7 @@ test("config path, init and show work without OpenBot", async () => {
 
     const unknown = makeIo({ env: { OPENBOT_TERMINAL_CONFIG: path } });
     assert.equal(await main(["config", "nope"], unknown), 2);
-    assert.match(unknown.err, /Orden desconocida/u);
+    assert.match(unknown.err, /Unknown config action/u);
   });
 });
 
@@ -207,7 +207,7 @@ test("status prints a table and exits 3 when an agent waits for a person", async
   assert.equal(code, 3);
   assert.match(io.out, /Ada/u);
   assert.match(io.out, /Rex/u);
-  assert.match(io.out, /Permiso/u);
+  assert.match(io.out, /Permission/u);
 });
 
 test("status --json returns the counts and the OSC root", async (t) => {
@@ -238,7 +238,7 @@ test("status filters by agent and reports unknown names", async (t) => {
 
   const missing = makeIo();
   assert.equal(await main(["status", "--agent", "Zoe", "--automation-dir", fake.directory], missing), 2);
-  assert.match(missing.err, /No hay ningún agente/u);
+  assert.match(missing.err, /No agent with Local scripts enabled/u);
 
   const jsonError = makeIo();
   assert.equal(await main(["status", "--agent", "Zoe", "--json", "--automation-dir", fake.directory], jsonError), 2);
@@ -251,7 +251,7 @@ test("status reports a missing OpenBot with exit code 5", async () => {
   const io = makeIo();
   const code = await main(["status", "--automation-dir", "/definitely/missing-openbot"], io);
   assert.equal(code, 5);
-  assert.match(io.err, /OpenBot no está corriendo/u);
+  assert.match(io.err, /OpenBot is not running/u);
 });
 
 test("osc --once --force-osc writes the records to stdout", async (t) => {
@@ -273,7 +273,7 @@ test("osc without a terminal is a usage error", async (t) => {
   const io = makeIo({ isTTY: false });
   const code = await main(["osc", "--automation-dir", fake.directory], io);
   assert.equal(code, 2);
-  assert.match(io.err, /OSC 7501 está desactivado/u);
+  assert.match(io.err, /OSC 7501 is disabled/u);
 });
 
 test("the interactive interface needs a terminal", async (t) => {
@@ -283,7 +283,7 @@ test("the interactive interface needs a terminal", async (t) => {
   const io = makeIo({ isTTY: false });
   const code = await main(["--automation-dir", fake.directory], io);
   assert.equal(code, 2);
-  assert.match(io.err, /necesita una terminal/u);
+  assert.match(io.err, /needs a terminal/u);
 });
 
 test("watch needs an agent and rejects a conflicting layout", async (t) => {
@@ -293,11 +293,11 @@ test("watch needs an agent and rejects a conflicting layout", async (t) => {
   const io = makeIo({ isTTY: true });
   const code = await main(["watch", "--automation-dir", fake.directory], io);
   assert.equal(code, 2);
-  assert.match(io.err, /watch necesita un agente/u);
+  assert.match(io.err, /watch needs an agent/u);
 
   const missing = makeIo({ isTTY: true });
   assert.equal(await main(["watch", "Zoe", "--automation-dir", fake.directory], missing), 2);
-  assert.match(missing.err, /No hay ningún agente/u);
+  assert.match(missing.err, /No agent with Local scripts enabled/u);
 });
 
 test("config warnings go to stderr and the command still runs", async (t) => {
@@ -311,7 +311,13 @@ test("config warnings go to stderr and the command still runs", async (t) => {
     const io = makeIo({ env: { OPENBOT_TERMINAL_CONFIG: path } });
     const code = await main(["status", "--automation-dir", fake.directory], io);
     assert.equal(code, 0);
-    assert.match(io.err, /Aviso de configuración/u);
-    assert.match(io.err, /Opción desconocida/u);
+    assert.match(io.err, /Configuration warning/u);
+    assert.match(io.err, /Unknown option/u);
   });
+});
+
+test("the embedded version matches package.json", async () => {
+  const { VERSION } = await import("../src/version.mjs");
+  const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(VERSION, pkg.version);
 });

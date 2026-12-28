@@ -1,5 +1,6 @@
 // Maps OpenBot agent states to what the terminal shows and to OSC 7501 records.
 import { createHash } from "node:crypto";
+import { defaultTranslator } from "./i18n.mjs";
 
 export const DISPLAY_STATUSES = Object.freeze(["ready", "working", "queued", "needs-person"]);
 
@@ -39,21 +40,21 @@ export function blockingRequest(pending) {
 }
 
 /** Short reason shown in OSC `msg` and in the sidebar. */
-export function blockedMessage(pending) {
-  if (!pending) return "Espera a una persona";
+export function blockedMessage(pending, t = defaultTranslator()) {
+  if (!pending) return t("status.waitingForPerson");
   if (pending.approvals?.length) {
     const approval = pending.approvals[0];
-    const what = approval.command || approval.reason || approval.kind || "acción";
-    return `Permiso: ${oneLine(what, 80)}`;
+    const what = approval.command || approval.reason || approval.kind || t("common.action");
+    return t("status.permission", { what: oneLine(what, 80) });
   }
   const prompt = pending.prompts?.find((item) => !item.detached) ?? null;
   if (prompt) {
-    if (prompt.requiresOpenBot) return "Requiere abrir OpenBot para responder";
+    if (prompt.requiresOpenBot) return t("status.requiresOpenBot");
     const question = prompt.questions?.[0]?.question;
-    return question ? `Pregunta: ${oneLine(question, 80)}` : "Pregunta pendiente";
+    return question ? t("status.question", { question: oneLine(question, 80) }) : t("status.pendingQuestion");
   }
-  if (pending.browserTakeovers?.length) return "Requiere acción en OpenBot (navegador)";
-  return "Espera a una persona";
+  if (pending.browserTakeovers?.length) return t("status.requiresBrowser");
+  return t("status.waitingForPerson");
 }
 
 /**
@@ -71,19 +72,19 @@ export function displayStatus(agent, pending, now = Date.now()) {
   return "ready";
 }
 
-export function statusDetail(agent, display, pending, now = Date.now()) {
+export function statusDetail(agent, display, pending, now = Date.now(), t = defaultTranslator()) {
   switch (display) {
     case "working": {
       const started = agent.turnStartedAt ? Date.parse(agent.turnStartedAt) : NaN;
       const elapsed = Number.isFinite(started) ? formatElapsed(now - started) : "";
-      return elapsed ? `trabajando ${elapsed}` : "trabajando";
+      return elapsed ? t("status.workingElapsed", { elapsed }) : t("status.workingShort");
     }
     case "queued":
-      return agent.queuedMessages ? `en cola (${agent.queuedMessages})` : "en cola";
+      return agent.queuedMessages ? t("status.queuedCount", { count: agent.queuedMessages }) : t("status.queuedShort");
     case "needs-person":
-      return oneLine(blockedMessage(pending), 42);
+      return oneLine(blockedMessage(pending, t), 42);
     default:
-      return "listo";
+      return t("status.readyShort");
   }
 }
 
@@ -92,23 +93,28 @@ export function statusDetail(agent, display, pending, now = Date.now()) {
  * meta.completed: this client saw a turn end since the user last acted here.
  * meta.error: the last delivery sent from this client failed.
  */
-export function oscAgentState(agent, pending, meta = {}, { showDone = true } = {}) {
+export function oscAgentState(agent, pending, meta = {}, { showDone = true, t = defaultTranslator() } = {}) {
   const display = displayStatus(agent, pending, meta.now ?? Date.now());
   if (display === "needs-person") {
     const blocked = blockingRequest(pending);
     const kind = blocked?.kind ?? (pending?.prompts?.length ? "question" : "permission");
-    return { state: "blocked", kind, msg: blockedMessage(pending) };
+    return { state: "blocked", kind, msg: blockedMessage(pending, t) };
   }
   if (display === "working") {
-    const queued = agent.queuedMessages > 0 ? ` · ${agent.queuedMessages} en cola` : "";
-    return { state: "working", msg: `Trabajando${queued}` };
+    const queued = agent.queuedMessages > 0 ? t("status.queuedSuffix", { count: agent.queuedMessages }) : "";
+    return { state: "working", msg: t("status.workingMsg", { queued }) };
   }
   if (display === "queued") {
-    return { state: "working", msg: agent.queuedMessages ? `En cola (${agent.queuedMessages})` : "En cola" };
+    return {
+      state: "working",
+      msg: agent.queuedMessages ? t("status.queuedMsgCount", { count: agent.queuedMessages }) : t("status.queuedMsg"),
+    };
   }
   if (meta.error) return { state: "error", msg: oneLine(meta.error, 120) };
-  if (showDone && meta.completed) return { state: "done", msg: meta.doneMessage ? oneLine(meta.doneMessage, 120) : "Tarea terminada" };
-  return { state: "idle", msg: "Listo para trabajar" };
+  if (showDone && meta.completed) {
+    return { state: "done", msg: meta.doneMessage ? oneLine(meta.doneMessage, 120) : t("status.done") };
+  }
+  return { state: "idle", msg: t("status.idle") };
 }
 
 /** Root record for single-agent / watch mode. */
@@ -121,7 +127,7 @@ export function singleAgentRecords(agent, pending, meta, options = {}, osc = {})
  * Dashboard records: aggregate root plus one child per agent.
  * Priority for the root: blocked, working, error, done, idle.
  */
-export function aggregateRoot(states, agentCount, osc = {}) {
+export function aggregateRoot(states, agentCount, osc = {}, t = defaultTranslator()) {
   const counts = {
     blocked: states.filter((entry) => entry.state === "blocked").length,
     working: states.filter((entry) => entry.state === "working").length,
@@ -133,31 +139,31 @@ export function aggregateRoot(states, agentCount, osc = {}) {
     const first = states.find((entry) => entry.state === "blocked");
     root = { state: "blocked", kind: first.kind, msg: `${first.agent.name}: ${first.msg}` };
   } else if (counts.working > 0) {
-    root = { state: "working", msg: `${counts.working} trabajando` };
+    root = { state: "working", msg: t("status.rootWorking", { count: counts.working }) };
   } else if (counts.error > 0) {
     const first = states.find((entry) => entry.state === "error");
     root = { state: "error", msg: `${first.agent.name}: ${first.msg}` };
   } else if (counts.done > 0) {
-    root = { state: "done", msg: `${counts.done} terminaron` };
+    root = { state: "done", msg: t("status.rootDone", { count: counts.done }) };
   } else if (agentCount === 0) {
-    root = { state: "idle", msg: "Sin agentes con Local scripts activados" };
+    root = { state: "idle", msg: t("status.rootEmpty") };
   } else {
-    root = { state: "idle", msg: `${agentCount} agentes listos` };
+    root = { state: "idle", msg: t("status.rootReady", { count: agentCount }) };
   }
   root.app = osc.app;
   root.title = osc.title || "OpenBot";
   return root;
 }
 
-export function dashboardRecords(agents, pendingFor, metas, osc = {}) {
+export function dashboardRecords(agents, pendingFor, metas, osc = {}, t = defaultTranslator()) {
   const children = [];
   const states = [];
   for (const agent of agents) {
     const pending = pendingFor.get(agent.id);
     const meta = metas.get(agent.id) ?? {};
-    const state = oscAgentState(agent, pending, meta);
+    const state = oscAgentState(agent, pending, meta, { t });
     states.push({ agent, ...state });
     children.push({ ...state, id: recordIdForAgent(agent.id), title: agent.name });
   }
-  return [aggregateRoot(states, agents.length, osc), ...children];
+  return [aggregateRoot(states, agents.length, osc, t), ...children];
 }

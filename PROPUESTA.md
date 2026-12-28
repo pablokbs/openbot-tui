@@ -517,3 +517,29 @@ automática.
    la prueba real y de la reconexión automática.
 
 El historial por Local scripts queda descartado en esta iteración.
+
+## 12. Cambios de la tercera iteración
+
+- **Idioma.** La interfaz usa inglés por defecto. El español sigue disponible con
+  `--lang es`, `OPENBOT_TUI_LANG=es` o `"language": "es"` en `config.json`.
+  Todos los textos de la interfaz, la tabla de `status`, la ayuda y los errores
+  de cuenta pasan por `src/i18n.mjs`. Los catálogos `en` y `es` tienen las
+  mismas claves.
+- **Pensamiento compacto.** `normalizeTranscript` agrupa los mensajes
+  `commentary` del asistente por `turnId` en una fila `kind: "thinking"`. El
+  render la muestra como un bloque tenue y compacto (`⋯ Thinking`), separado de
+  las respuestas finales. Se descartan entregas en cola o canceladas y los tipos
+  `agent_welcome` y `channel_resume`.
+- **Capturas con Ctrl+V.** `src/clipboard.mjs` lee una imagen del portapapeles
+  (Wayland, X11, macOS o Windows) con un máximo de 25 MB. La imagen queda como
+  adjunto pendiente; `Enter` la sube y la envía con el mensaje. En modo remoto
+  se usa el canal `files` del relay (`file-open`, fragmentos binarios, `file-ack`
+  y `file-complete`) y luego `POST /v1/attachments` con `bodyTransferId`. En modo
+  local se muestra un error claro porque la API de automatización no tiene ruta
+  de adjuntos.
+- **Binario independiente.** `bun build --compile` genera un ejecutable sin
+  Node.js. El flujo de GitHub Actions (`.github/workflows/release.yml`) compila
+  Linux, macOS y Windows al publicar una etiqueta `v*`. `src/version.mjs` evita
+  leer `package.json` en tiempo de ejecución.
+- **Pruebas.** Se agregaron pruebas de i18n, portapapeles, pensamiento plegado,
+  adjuntos y subida remota sobre el relay falso.

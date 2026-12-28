@@ -1,12 +1,18 @@
 // Terminal application state: polling, input editing, prompts, approvals, OSC 7501.
 import { randomUUID } from "node:crypto";
 import { ApiError, findAgent, normalizeTranscript } from "./api.mjs";
+import {
+  MAX_CLIPBOARD_IMAGE_BYTES,
+  readClipboardImage as defaultReadClipboardImage,
+} from "./clipboard.mjs";
+import { createTranslator, formatBytes, localeFromEnv } from "./i18n.mjs";
 import { MIN_DASHBOARD_WIDTH } from "./render.mjs";
 import { dashboardRecords, displayStatus, oneLine, singleAgentRecords } from "./status.mjs";
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const MAX_INPUT_CHARS = 100_000;
 const MAX_CATCHUP_TICKS = 5;
+const MAX_PENDING_ATTACHMENTS = 10;
 
 function emptyPending() {
   return { prompts: [], approvals: [], browserTakeovers: [] };
@@ -104,11 +110,15 @@ export class TerminalApp {
     readonly = null,
     columns = 100,
     keepAlive = false,
+    t = null,
+    readClipboardImage = defaultReadClipboardImage,
   }) {
     this.api = api;
     this.config = config;
     this.colors = colors;
     this.reporter = reporter;
+    this.t = t ?? createTranslator(config.language ?? localeFromEnv());
+    this.readClipboardImage = readClipboardImage;
     this.intervalMs = intervalMs ?? config.intervalMs;
     this.config.readonly = readonly ?? config.readonly;
     this.keepAlive = Boolean(keepAlive);
@@ -143,8 +153,10 @@ export class TerminalApp {
     this.oscLayoutMode = null;
 
     this.input = { text: "", cursor: 0, history: [], historyIndex: null, draft: "" };
+    this.pendingAttachments = [];
     this.scrollOffset = 0;
     this.sending = false;
+    this.uploading = false;
 
     this.promptSession = null;
     this.revealDetached = false;
@@ -279,7 +291,7 @@ export class TerminalApp {
           this.historySupported.set(selected.id, false);
         } else {
           this.historySupported.set(selected.id, true);
-          this.serverRows.set(selected.id, normalizeTranscript(payload, { agentName: selected.name }));
+          this.serverRows.set(selected.id, normalizeTranscript(payload, { agentName: selected.name, t: this.t }));
           this.#reconcileEchoes(selected.id);
         }
       } catch {
@@ -299,7 +311,7 @@ export class TerminalApp {
       const finished = previous === "working" || previous === "queued" || previous === "needs-person";
       if (finished && status === "ready" && !meta.error) {
         meta.completed = true;
-        meta.doneMessage = this.#lastAssistantSnippet(agent.id) ?? meta.doneMessage ?? "Tarea terminada";
+        meta.doneMessage = this.#lastAssistantSnippet(agent.id) ?? meta.doneMessage ?? this.t("app.doneDefault");
       } else if (status === "working" || status === "queued" || status === "needs-person") {
         meta.completed = false;
         meta.error = null;
@@ -320,7 +332,9 @@ export class TerminalApp {
     const rows = this.serverRows.get(agentId);
     if (!rows) return null;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
-      if (rows[i].role === "assistant" && rows[i].text.trim()) return oneLine(rows[i].text, 110);
+      if (rows[i].role === "assistant" && rows[i].kind !== "thinking" && rows[i].text.trim()) {
+        return oneLine(rows[i].text, 110);
+      }
     }
     return null;
   }
@@ -348,27 +362,27 @@ export class TerminalApp {
         if (this.historySupported.get(watch.agentId) !== true) {
           this.#localRows(watch.agentId).push(...finalAnswerRows(agentName, delivery));
         }
-        meta.doneMessage = answer ? oneLine(answer, 110) : meta.doneMessage ?? "Tarea terminada";
+        meta.doneMessage = answer ? oneLine(answer, 110) : meta.doneMessage ?? this.t("app.doneDefault");
       } else {
         const reason =
           delivery.error ||
           (delivery.status === "cancelled"
-            ? "La tarea fue cancelada"
+            ? this.t("app.taskFailedReason.cancelled")
             : delivery.status === "interrupted"
-              ? "La tarea fue interrumpida"
-              : "La tarea falló");
+              ? this.t("app.taskFailedReason.interrupted")
+              : this.t("app.taskFailedReason.failed"));
         meta.error = oneLine(reason, 120);
         meta.completed = false;
         if (this.historySupported.get(watch.agentId) !== true) {
           this.#localRows(watch.agentId).push({
             id: `local-error-${randomUUID()}`,
             role: "system",
-            label: "Sistema",
-            text: `La tarea de ${agentName} terminó con error: ${oneLine(reason, 200)}`,
+            label: this.t("common.system"),
+            text: this.t("app.systemTaskError", { name: agentName, reason: oneLine(reason, 200) }),
             createdAt: new Date().toISOString(),
           });
         }
-        this.#toast(`La tarea de ${agentName} falló: ${oneLine(reason, 80)}`, "error");
+        this.#toast(this.t("app.taskFailed", { name: agentName, reason: oneLine(reason, 80) }), "error");
       }
       this.metas.set(watch.agentId, meta);
     }
@@ -382,7 +396,14 @@ export class TerminalApp {
     for (const echo of locals) {
       if (echo.role !== "user" || echo.matched) continue;
       const text = echo.text.trim();
-      const candidate = rows.find((row) => row.role === "user" && row.text.trim() === text && !claimed.has(row.id));
+      const echoAttachment = (echo.attachments ?? []).map((item) => item.name).join("|");
+      const candidate = rows.find(
+        (row) =>
+          row.role === "user" &&
+          row.text.trim() === text &&
+          (text !== "" || (row.attachments ?? []).map((item) => item.name).join("|") === echoAttachment) &&
+          !claimed.has(row.id),
+      );
       if (candidate) {
         echo.matched = true;
         echo.serverId = candidate.id;
@@ -507,6 +528,9 @@ export class TerminalApp {
       messages,
       scrollOffset: this.scrollOffset,
       input: this.input,
+      attachments: this.pendingAttachments,
+      uploading: this.uploading,
+      t: this.t,
       prompt: promptView,
       approval: approval ? { ...approval, agentName: selected?.name } : null,
       hideApproval: !approval && !promptView && (pending?.approvals?.length ?? 0) > 0,
@@ -526,17 +550,20 @@ export class TerminalApp {
     }));
     const locals = this.localRows.get(agent.id) ?? [];
     let rows;
+    const localAttachments = (row) =>
+      Array.isArray(row.attachments) && row.attachments.length > 0 ? row.attachments : undefined;
     if (this.historySupported.get(agent.id) === true) {
       const pendingEchoes = locals
         .filter((row) => row.role === "user" && !row.matched)
         .map((row) => ({
           id: row.id,
           role: "user",
-          label: "Tú",
+          label: this.t("common.you"),
           text: row.text,
           createdAt: row.createdAt,
           pending: row.state === "sending" || row.state === "sent",
           failed: row.state === "failed",
+          attachments: localAttachments(row),
         }));
       rows = [...server, ...pendingEchoes];
     } else {
@@ -546,12 +573,13 @@ export class TerminalApp {
             return {
               id: row.id,
               role: "user",
-              label: "Tú",
+              label: this.t("common.you"),
               text: row.text,
               createdAt: row.createdAt,
               // Only the request in flight is pending; a sent message waits for the agent.
               pending: row.state === "sending" ? true : undefined,
               failed: row.state === "failed",
+              attachments: localAttachments(row),
             };
           }
           return {
@@ -585,10 +613,10 @@ export class TerminalApp {
 
     if (mode === "dashboard") {
       if (this.config.osc.agents) {
-        const records = dashboardRecords(this.agents, pendingFor, this.metas, osc);
+        const records = dashboardRecords(this.agents, pendingFor, this.metas, osc, this.t);
         this.reporter.reportAll(records);
       } else {
-        const rootOnly = dashboardRecords(this.agents, pendingFor, this.metas, osc).slice(0, 1);
+        const rootOnly = dashboardRecords(this.agents, pendingFor, this.metas, osc, this.t).slice(0, 1);
         this.reporter.reportAll(rootOnly);
       }
       return;
@@ -599,7 +627,7 @@ export class TerminalApp {
       return;
     }
     const meta = { ...(this.metas.get(agent.id) ?? {}), now: Date.now() };
-    const records = singleAgentRecords(agent, pendingFor.get(agent.id), meta, {}, osc);
+    const records = singleAgentRecords(agent, pendingFor.get(agent.id), meta, { t: this.t }, osc);
     this.reporter.reportAll(records);
   }
 
@@ -626,19 +654,28 @@ export class TerminalApp {
 
   async submitMessage() {
     if (this.config.readonly) {
-      this.#toast("Modo solo lectura: no se pueden enviar mensajes.", "error");
+      this.#toast(this.t("app.readonlySend"), "error");
       return;
     }
     const text = this.input.text;
     const agent = this.selectedAgent;
     if (!agent || this.sending) return;
-    if (!text.trim()) return;
-    this.#pushHistory(text);
+    const attachments = this.pendingAttachments.slice();
+    if (!text.trim() && attachments.length === 0) return;
+    if (text.trim()) this.#pushHistory(text);
     this.input.text = "";
     this.input.cursor = 0;
+    this.pendingAttachments = [];
     this.scrollOffset = 0;
     this.#clearUnseen(agent.id);
     this.#updateOsc();
+    const echoAttachments = attachments.map((item) => ({
+      id: item.localId,
+      name: item.name,
+      mimeType: item.mimeType,
+      size: item.size,
+      kind: item.mimeType.startsWith("image/") ? "image" : "file",
+    }));
     const echo = {
       id: `local-${randomUUID()}`,
       role: "user",
@@ -646,18 +683,51 @@ export class TerminalApp {
       createdAt: new Date().toISOString(),
       state: "sending",
       matched: false,
+      ...(echoAttachments.length > 0 ? { attachments: echoAttachments } : {}),
     };
     // A retry with the same text replaces the failed attempt.
     const previous = this.#localRows(agent.id);
     this.localRows.set(
       agent.id,
-      previous.filter((row) => !(row.role === "user" && row.state === "failed" && row.text === text)),
+      previous.filter(
+        (row) =>
+          !(
+            row.role === "user" &&
+            row.state === "failed" &&
+            row.text === text &&
+            (row.attachments ?? []).length === echoAttachments.length
+          ),
+      ),
     );
     this.#localRows(agent.id).push(echo);
     this.sending = true;
     this.onUpdate?.();
     try {
-      const receipt = await this.api.sendMessage(agent.id, text, `terminal-${randomUUID()}`);
+      const attachmentDraftIds = [];
+      if (attachments.length > 0) {
+        this.uploading = true;
+        this.onUpdate?.();
+        for (const attachment of attachments) {
+          if (attachment.serverId) {
+            attachmentDraftIds.push(attachment.serverId);
+            continue;
+          }
+          const uploaded = await this.api.uploadAttachment({
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            bytes: attachment.bytes,
+          });
+          attachment.serverId = uploaded.id;
+          attachmentDraftIds.push(uploaded.id);
+        }
+        this.uploading = false;
+      }
+      const receipt = await this.api.sendMessage(
+        agent.id,
+        text,
+        `terminal-${randomUUID()}`,
+        attachmentDraftIds.length > 0 ? { attachmentDraftIds } : undefined,
+      );
       echo.state = "sent";
       echo.messageId = receipt?.messageId;
       if (this.api.supportsDelivery !== false) {
@@ -672,16 +742,71 @@ export class TerminalApp {
     } catch (error) {
       echo.state = "failed";
       const message = error instanceof Error ? error.message : String(error);
-      this.#toast(`No se pudo enviar: ${oneLine(message, 120)}`, "error", 5000);
-      // Put the text back only when the input is still empty.
-      if (this.input.text === "") {
+      const prefix = this.uploading ? "app.uploadFailed" : "app.sendFailed";
+      this.#toast(this.t(prefix, { message: oneLine(message, 120) }), "error", 5000);
+      // Put the message back only when the input is still empty.
+      if (this.input.text === "" && this.pendingAttachments.length === 0) {
         this.input.text = text;
         this.input.cursor = text.length;
+        this.pendingAttachments = attachments;
       }
     } finally {
+      this.uploading = false;
       this.sending = false;
       this.onUpdate?.();
     }
+  }
+
+  async #pasteClipboardImage() {
+    if (this.config.readonly) {
+      this.#toast(this.t("app.readonlySend"), "error");
+      return;
+    }
+    if (!this.selectedAgent) return;
+    if (this.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) {
+      this.#toast(this.t("app.attachmentLimit", { count: MAX_PENDING_ATTACHMENTS }), "error");
+      return;
+    }
+    let image;
+    try {
+      image = await this.readClipboardImage();
+    } catch (error) {
+      const code = error?.code;
+      const message = error instanceof Error ? error.message : String(error);
+      if (code === "no_image") this.#toast(this.t("app.clipboardNoImage"), "error", 3000);
+      else if (code === "unsupported") this.#toast(this.t("app.clipboardUnsupported"), "error", 4500);
+      else if (code === "too_large") {
+        this.#toast(
+          this.t("app.clipboardTooLarge", {
+            size: formatBytes(error?.size ?? MAX_CLIPBOARD_IMAGE_BYTES),
+            max: formatBytes(MAX_CLIPBOARD_IMAGE_BYTES),
+          }),
+          "error",
+          4500,
+        );
+      } else this.#toast(this.t("app.clipboardUnavailable", { message: oneLine(message, 100) }), "error", 4500);
+      this.onUpdate?.();
+      return;
+    }
+    if (!image || !image.bytes) {
+      this.#toast(this.t("app.clipboardNoImage"), "error", 3000);
+      this.onUpdate?.();
+      return;
+    }
+    const attachment = {
+      localId: randomUUID(),
+      name: image.name || `screenshot-${Date.now()}.png`,
+      mimeType: image.mimeType || "image/png",
+      bytes: Buffer.from(image.bytes),
+      size: image.size ?? image.bytes.byteLength,
+    };
+    this.pendingAttachments.push(attachment);
+    this.#toast(
+      this.t("app.clipboardAdded", { name: attachment.name, size: formatBytes(attachment.size) }),
+      "ok",
+      2500,
+    );
+    this.onUpdate?.();
   }
 
   #currentPromptQuestion() {
@@ -699,7 +824,7 @@ export class TerminalApp {
     const { prompt } = this.#currentPromptQuestion() ?? {};
     if (!prompt) return;
     if (this.config.readonly) {
-      this.#toast("Modo solo lectura: no se pueden responder preguntas.", "error");
+      this.#toast(this.t("app.readonlyPrompt"), "error");
       return;
     }
     session.answers[questionId] = values;
@@ -720,11 +845,11 @@ export class TerminalApp {
       if (this.promptSession === session) this.promptSession = null;
       this.dismissedPrompts.delete(prompt.requestId);
       this.#clearUnseen(session.agentId);
-      this.#toast("Respuesta enviada.", "ok");
+      this.#toast(this.t("app.answerSent"), "ok");
       this.requestTick();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.#toast(`No se pudo responder: ${oneLine(message, 120)}`, "error", 5000);
+      this.#toast(this.t("app.answerFailed", { message: oneLine(message, 120) }), "error", 5000);
       // Keep the answer so the person can try again; step back to this question.
       session.submitting = false;
       session.qIndex = Math.max(0, nextIndex - 1);
@@ -753,7 +878,7 @@ export class TerminalApp {
     if (!current) return;
     const { prompt, question } = current;
     if (!question) {
-      this.#toast("Esta pregunta solo se puede responder desde OpenBot.", "error");
+      this.#toast(this.t("app.promptOnlyOpenBot"), "error");
       return;
     }
     const options = questionOptions(question);
@@ -761,7 +886,7 @@ export class TerminalApp {
     if (options) {
       if (question.multiSelect) {
         if (session.multi.size === 0) {
-          this.#toast("Elegí al menos una opción con Espacio o un número.", "error");
+          this.#toast(this.t("app.chooseOption"), "error");
           return;
         }
         const values = [...session.multi].sort((a, b) => a - b).map((index) => optionLabel(options[index])).filter(Boolean);
@@ -775,12 +900,12 @@ export class TerminalApp {
     }
     const text = session.text.trim();
     if (!text) {
-      this.#toast("Escribí una respuesta antes de enviar.", "error");
+      this.#toast(this.t("app.writeAnswer"), "error");
       return;
     }
     const values = question.multiSelect ? parseMultiLines(session.text) : [text];
     if (values.length === 0) {
-      this.#toast("Escribí al menos una opción.", "error");
+      this.#toast(this.t("app.writeOption"), "error");
       return;
     }
     void this.#recordPromptAnswer(question.id, values);
@@ -788,7 +913,7 @@ export class TerminalApp {
 
   async #respondApproval(approval, decision) {
     if (this.config.readonly) {
-      this.#toast("Modo solo lectura: no se pueden responder permisos.", "error");
+      this.#toast(this.t("app.readonlyApproval"), "error");
       return;
     }
     try {
@@ -796,11 +921,11 @@ export class TerminalApp {
       this.dismissedApprovals.delete(approval.requestId);
       const pending = this.pendingByAgent.get(this.selectedId);
       if (pending) pending.approvals = pending.approvals.filter((item) => item.requestId !== approval.requestId);
-      this.#toast(decision === "accept" ? "Permiso aprobado." : "Permiso rechazado.", "ok");
+      this.#toast(this.t(decision === "accept" ? "app.approvalAccepted" : "app.approvalRejected"), "ok");
       this.requestTick();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.#toast(`No se pudo responder el permiso: ${oneLine(message, 110)}`, "error", 5000);
+      this.#toast(this.t("app.approvalFailed", { message: oneLine(message, 110) }), "error", 5000);
       this.requestTick();
     }
   }
@@ -845,6 +970,9 @@ export class TerminalApp {
       case "paste":
         this.insertText(token.text);
         return true;
+      case "ctrl+v":
+        void this.#pasteClipboardImage();
+        return true;
       case "enter":
         void this.submitMessage();
         return true;
@@ -857,6 +985,9 @@ export class TerminalApp {
           input.text = `${input.text.slice(0, previous)}${input.text.slice(input.cursor)}`;
           input.cursor = previous;
           input.historyIndex = null;
+        } else if (input.text === "" && this.pendingAttachments.length > 0) {
+          const removed = this.pendingAttachments.pop();
+          this.#toast(this.t("app.attachmentRemoved", { name: removed.name }), "ok", 1800);
         }
         return true;
       case "delete":
@@ -1014,7 +1145,7 @@ export class TerminalApp {
     if (!question) {
       // The question is private or needs OpenBot: say it instead of doing nothing.
       if (token.name === "enter") {
-        this.#toast("Esta pregunta solo se puede responder desde OpenBot.", "error");
+        this.#toast(this.t("app.promptOnlyOpenBot"), "error");
       }
       return true;
     }
@@ -1116,7 +1247,7 @@ export class TerminalApp {
         for (const prompt of pending.prompts) this.dismissedPrompts.delete(prompt.requestId);
         this.#syncAttention();
       } else if (pending.prompts.length === 0) {
-        this.#toast("No hay preguntas pendientes.", "ok", 1800);
+        this.#toast(this.t("app.noPrompts"), "ok", 1800);
       }
       this.onUpdate?.();
       return true;
@@ -1125,7 +1256,7 @@ export class TerminalApp {
       if (!approval && pending.approvals.length > 0) {
         for (const item of pending.approvals) this.dismissedApprovals.delete(item.requestId);
       } else if (pending.approvals.length === 0) {
-        this.#toast("No hay permisos pendientes.", "ok", 1800);
+        this.#toast(this.t("app.noApprovals"), "ok", 1800);
       }
       this.onUpdate?.();
       return true;

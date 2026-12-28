@@ -122,7 +122,7 @@ test("loadConfig returns defaults when the default file is absent", () => {
   assert.equal(loaded.path, "/nonexistent-openbot-home-for-tests/.config/OpenBot/terminal/config.json");
   assert.equal(loaded.config.intervalMs, 1000);
   assert.deepEqual(loaded.warnings, []);
-  assert.throws(() => loadConfig({ env, platform: "linux", explicitPath: "/definitely/missing.json" }), /No existe/);
+  assert.throws(() => loadConfig({ env, platform: "linux", explicitPath: "/definitely/missing.json" }), /Configuration file does not exist/);
 });
 
 test("loadConfig reads files, merges defaults, and validates", async () => {
@@ -144,7 +144,7 @@ test("loadConfig reads files, merges defaults, and validates", async () => {
     assert.equal(warned.warnings.length, 1);
 
     await writeFile(path, "{ roto");
-    assert.throws(() => loadConfig({ explicitPath: path, env: {} }), /No se pudo leer/);
+    assert.throws(() => loadConfig({ explicitPath: path, env: {} }), /Could not read configuration/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

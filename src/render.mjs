@@ -1,6 +1,7 @@
 // Pure rendering: builds full-screen lines and the cursor position from a view.
 import { RESET, displayWidth, padToWidth, style, truncateToWidth, wrapText } from "./text.mjs";
 import { blockingRequest, statusDetail } from "./status.mjs";
+import { createTranslator, formatBytes, localeFromEnv } from "./i18n.mjs";
 
 const MIN_DASHBOARD_WIDTH = 68;
 const MAX_INPUT_LINES = 4;
@@ -68,7 +69,7 @@ function joinSegments(segments, width) {
   return `${out}${" ".repeat(remaining)}`;
 }
 
-function renderHeader(view, width, colors) {
+function renderHeader(view, width, colors, t) {
   const counts = { working: 0, queued: 0, "needs-person": 0, ready: 0 };
   for (const agent of view.agents) counts[view.derivedStatus(agent.id)] += 1;
   const labels = view.config.labels;
@@ -79,13 +80,13 @@ function renderHeader(view, width, colors) {
   if (view.mode === "single") {
     const agent = view.selectedAgent;
     const glyph = agent ? view.config.glyphs[view.derivedStatus(agent.id)] : "";
-    segments.push({ text: ` ${glyph} ${agent ? agent.name : "sin agente"} `, color: agent ? colors[view.derivedStatus(agent.id)] : colors.dim, bold: true, inverse: true });
+    segments.push({ text: ` ${glyph} ${agent ? agent.name : t("render.noAgent")} `, color: agent ? colors[view.derivedStatus(agent.id)] : colors.dim, bold: true, inverse: true });
   } else {
     const parts = [];
     if (counts.working + counts.queued > 0) parts.push({ text: `◐ ${counts.working + counts.queued} ${labels.working}`, color: colors.working });
     if (counts["needs-person"] > 0) parts.push({ text: `▲ ${counts["needs-person"]} ${labels["needs-person"]}`, color: colors["needs-person"] });
     if (counts.ready > 0) parts.push({ text: `✓ ${counts.ready} ${labels.ready}`, color: colors.ready });
-    if (parts.length === 0) parts.push({ text: "sin agentes", color: colors.dim });
+    if (parts.length === 0) parts.push({ text: t("render.noAgents"), color: colors.dim });
     parts.forEach((part, index) => {
       if (index > 0) segments.push({ text: " · ", color: colors.dim, inverse: true });
       segments.push({ ...part, inverse: true });
@@ -108,20 +109,20 @@ function renderHeader(view, width, colors) {
   return `${styled}${style(gap, "", { inverse: true })}${right.map((s) => style(s.text, s.color, { inverse: true })).join("")}`;
 }
 
-function transcriptLines(view, width, colors) {
+function transcriptLines(view, width, colors, t) {
   const out = [];
   const messages = view.messages;
   const agent = view.selectedAgent;
   if (view.historySupported === false) {
-    for (const line of wrapText("Tu versión de OpenBot no expone el historial de este agente. Se muestra solo lo de esta sesión.", Math.max(10, width - 2))) {
+    for (const line of wrapText(t("render.historyUnsupported"), Math.max(10, width - 2))) {
       out.push(style(`  ${line}`, colors.dim, { dim: true }));
     }
     out.push("");
   }
   if (messages.length === 0) {
     const text = agent
-      ? `No hay mensajes con ${agent.name} todavía. Escribí abajo y presioná Enter.`
-      : "No hay ningún agente con Local scripts activado.";
+      ? t("render.emptyAgent", { name: agent.name })
+      : t("render.emptyNoAgents");
     for (const line of wrapText(text, Math.max(10, width - 2))) out.push(style(`  ${line}`, colors.dim, { dim: true }));
     return out;
   }
@@ -134,17 +135,40 @@ function transcriptLines(view, width, colors) {
       continue;
     }
     const isUser = message.role === "user";
+    const thinking = message.kind === "thinking";
+    if (thinking) {
+      let suffix = "";
+      if (message.streaming) suffix = ` · ${t("render.typing")}`;
+      else if (message.failed) suffix = ` · ${t("render.notSent")}`;
+      out.push("");
+      out.push(style(`  ⋯ ${t("render.thinking")}${suffix}`, colors.dim, { dim: true }));
+      const text = stripControls(message.text);
+      const wrapped = wrapText(text, Math.max(10, width - 2));
+      for (const line of wrapped) out.push(style(`  ${line}`, colors.dim, { dim: true }));
+      continue;
+    }
     const nameColor = isUser ? colors.user : colors.assistantName;
     let suffix = "";
-    if (message.failed) suffix = " · no enviado";
-    else if (message.pending) suffix = " · enviando…";
-    else if (message.streaming) suffix = " · escribiendo…";
+    if (message.failed) suffix = ` · ${t("render.notSent")}`;
+    else if (message.pending) suffix = ` · ${t("render.sending")}`;
+    else if (message.streaming) suffix = ` · ${t("render.typing")}`;
     out.push("");
     out.push(style(`${isUser ? "›" : "◆"} ${message.label}${suffix}`, nameColor, { bold: true }));
     const text = stripControls(message.text);
     const bodyColor = isUser ? colors.user : message.failed ? colors.error : "";
-    for (const line of wrapText(text, Math.max(10, width - 2))) {
-      out.push(`${style("  ", "", {})}${style(line, bodyColor)}`);
+    if (text !== "") {
+      for (const line of wrapText(text, Math.max(10, width - 2))) {
+        out.push(`${style("  ", "", {})}${style(line, bodyColor)}`);
+      }
+    }
+    for (const attachment of Array.isArray(message.attachments) ? message.attachments : []) {
+      const label = t("render.attachmentLine", {
+        name: attachment.name ?? attachment.id ?? "file",
+        size: formatBytes(attachment.size ?? 0),
+      });
+      for (const line of wrapText(label, Math.max(10, width - 2))) {
+        out.push(style(`  ${line}`, colors.dim, { dim: true }));
+      }
     }
   }
   out.push("");
@@ -179,7 +203,7 @@ function visibleInputSegment(text, cursor, maxWidth) {
   return { before: shownBefore, after: shownAfter, cursorCol: displayWidth(shownBefore) };
 }
 
-function promptPanel(view, width, colors) {
+function promptPanel(view, width, colors, t) {
   const prompt = view.prompt;
   if (!prompt || !view.selectedAgent) return null;
   const lines = [];
@@ -192,12 +216,12 @@ function promptPanel(view, width, colors) {
   const total = prompt.questions.length;
   const question = prompt.question;
   const counter = total > 1 ? ` (${prompt.qIndex + 1}/${total})` : "";
-  rule(`? Pregunta de ${agentName}${counter}`, colors.prompt);
+  rule(t("render.promptRule", { name: agentName, counter }), colors.prompt);
   if (prompt.requiresOpenBot || !question) {
-    for (const line of wrapText("Esta pregunta es privada o necesita permisos especiales. Respondela desde OpenBot; desde la terminal no se puede.", Math.max(10, width - 2))) {
+    for (const line of wrapText(t("render.promptPrivate"), Math.max(10, width - 2))) {
       lines.push(style(`  ${line}`, colors["needs-person"]));
     }
-    lines.push(style("  Esc para posponer", colors.dim, { dim: true }));
+    lines.push(style(`  ${t("render.escPostpone")}`, colors.dim, { dim: true }));
     return { lines, cursor: null };
   }
   if (question.header) lines.push(style(`  ${truncateToWidth(question.header, width - 2)}`, colors.prompt, { bold: true }));
@@ -227,8 +251,8 @@ function promptPanel(view, width, colors) {
       }
     });
     const hint = prompt.multiSelect
-      ? "↑↓ mover · Espacio marcar · Enter enviar · Esc posponer"
-      : "↑↓ elegir · 1-9 responder · Enter enviar · Esc posponer";
+      ? t("render.promptOptionsHintMulti")
+      : t("render.promptOptionsHintSingle");
     lines.push(style(`  ${truncateToWidth(hint, Math.max(10, width - 4))}`, colors.dim, { dim: true }));
     return { lines, cursor: null };
   }
@@ -238,19 +262,19 @@ function promptPanel(view, width, colors) {
   const segment = visibleInputSegment(prompt.text, prompt.cursor, Math.max(8, width - displayWidth(prefix) - 2));
   lines.push(`${style(prefix, colors.prompt, { bold: true })}${segment.before}${style("▏", colors.prompt)}${segment.after}`);
   const hint = prompt.multiSelect
-    ? "Escribí una opción por línea · Enter responder · Esc posponer"
+    ? t("render.promptHintMulti")
     : prompt.text
-      ? "Enter responder · Esc posponer"
-      : "Escribí tu respuesta · Esc posponer";
+      ? t("render.promptHintReady")
+      : t("render.promptHintEmpty");
   lines.push(style(`  ${hint}`, colors.dim, { dim: true }));
   return { lines, cursorRowOffset: lines.length - 2, cursorCol: displayWidth(prefix) + segment.cursorCol };
 }
 
-function approvalPanel(view, width, colors) {
+function approvalPanel(view, width, colors, t) {
   const approval = view.approval;
   if (!approval || !view.selectedAgent) return null;
   const lines = [];
-  const head = `── ▲ Permiso requerido por ${view.selectedAgent.name} `;
+  const head = `── ${t("render.approvalRule", { name: view.selectedAgent.name })}`;
   lines.push(style(truncateToWidth(`${head}${"─".repeat(Math.max(0, width - displayWidth(head)))}`, width), colors.approval, { bold: true }));
   const field = (label, value) => {
     if (value === undefined || value === null || value === "") return;
@@ -260,24 +284,33 @@ function approvalPanel(view, width, colors) {
     lines.push(`${style(prefix, colors.approval, { bold: true })}${wrapped[0] ?? ""}`);
     for (const extra of wrapped.slice(1)) lines.push(`  ${extra}`);
   };
-  field("Tipo", approval.kind);
-  field("Comando", approval.command);
-  field("Carpeta", approval.cwd);
-  field("Motivo", approval.reason);
-  field("Escribe en", approval.grantRoot);
-  if (approval.permissions && Object.keys(approval.permissions).length > 0) field("Permisos", approval.permissions);
-  lines.push(style("  [A] Aprobar   [R] Rechazar   [Esc] Posponer", colors.approval, { bold: true }));
+  field(t("render.kind"), approval.kind);
+  field(t("render.command"), approval.command);
+  field(t("render.cwd"), approval.cwd);
+  field(t("render.reason"), approval.reason);
+  field(t("render.writeIn"), approval.grantRoot);
+  if (approval.permissions && Object.keys(approval.permissions).length > 0) {
+    field(t("render.permissions"), approval.permissions);
+  }
+  lines.push(style(`  ${t("render.approvalActions")}`, colors.approval, { bold: true }));
   return { lines, cursor: null };
 }
 
-function inputBlock(view, width, colors) {
+function inputBlock(view, width, colors, t) {
   if (view.config.readonly) {
-    return { lines: [style("  Modo solo lectura: no se envían mensajes.", colors.dim, { dim: true })], cursorRowOffset: null };
+    return { lines: [style(`  ${t("render.readonlyInput")}`, colors.dim, { dim: true })], cursorRowOffset: null };
   }
   const agent = view.selectedAgent;
   if (!agent) return { lines: [], cursorRowOffset: null };
   const lines = [];
-  const title = ` Mensaje para ${agent.name} `;
+  for (const attachment of Array.isArray(view.attachments) ? view.attachments : []) {
+    const label = t("render.attachmentLine", {
+      name: attachment.name ?? "file",
+      size: formatBytes(attachment.size ?? 0),
+    });
+    lines.push(style(`  ${truncateToWidth(label, Math.max(10, width - 2))}`, colors.dim, { dim: true }));
+  }
+  const title = t("render.inputTitle", { name: agent.name });
   const top = `┌─${title}${"─".repeat(Math.max(0, width - 3 - displayWidth(title)))}┐`;
   lines.push(style(truncateToWidth(top, width), colors.border));
   const innerWidth = Math.max(4, width - 4);
@@ -289,7 +322,7 @@ function inputBlock(view, width, colors) {
   let cursorCol = 0;
   visible.forEach((row, visibleIndex) => {
     const isCursorRow = startRow + visibleIndex === rowIndex;
-    const placeholder = truncateToWidth("Escribí un mensaje y presioná Enter…", innerWidth);
+    const placeholder = truncateToWidth(t("render.inputPlaceholder"), innerWidth);
     const shownText =
       row === "" && rowIndex === 0 && view.input.text === "" ? style(placeholder, colors.dim, { dim: true }) : row;
     lines.push(`${style("│ ", colors.border)}${style("› ", colors.accent, { bold: true })}${shownText}`);
@@ -302,25 +335,28 @@ function inputBlock(view, width, colors) {
   return { lines, cursorRowOffset, cursorCol };
 }
 
-function footerHints(view, width, colors) {
+function footerHints(view, width, colors, t) {
   const k = view.config.keys;
   let hints;
   if (view.prompt) {
-    hints = "Esc posponer";
+    hints = t("render.footerPostpone");
   } else if (view.approval) {
-    hints = "A aprobar · R rechazar · Esc posponer";
+    hints = t("render.footerApproval");
   } else if (view.config.readonly) {
-    hints = `Tab cambiar agente · Ctrl+B panel · Ctrl+C salir`;
+    hints = t("render.footerReadonly");
   } else if (view.mode === "dashboard") {
-    hints = `Tab agente · Ctrl+B panel · PgUp/PgDn scroll · Ctrl+G preguntas · Ctrl+A permisos · Ctrl+C salir`;
+    hints = t("render.footerDashboard");
   } else {
     const count = view.agents.length;
-    hints = count > 1 ? `Tab cambiar agente (${count}) · PgUp/PgDn scroll · Ctrl+C salir` : `PgUp/PgDn scroll · Ctrl+C salir`;
+    hints = count > 1 ? t("render.footerSingleMany", { count }) : t("render.footerSingle");
   }
   let right = "";
-  if (view.scrollOffset > 0) right = `scroll -${view.scrollOffset} · Alt+↓ para volver `;
-  else if (view.hideApproval && view.pendingForSelected?.approvals?.length) right = `${view.pendingForSelected.approvals.length} permiso(s) pendiente(s) · Ctrl+A `;
-  else if (view.hidePrompt && view.pendingForSelected?.prompts?.length) right = `${view.pendingForSelected.prompts.length} pregunta(s) pendiente(s) · Ctrl+G `;
+  if (view.scrollOffset > 0) right = t("render.footerScroll", { offset: view.scrollOffset });
+  else if (view.hideApproval && view.pendingForSelected?.approvals?.length) {
+    right = t("render.footerApprovalsPending", { count: view.pendingForSelected.approvals.length });
+  } else if (view.hidePrompt && view.pendingForSelected?.prompts?.length) {
+    right = t("render.footerPromptsPending", { count: view.pendingForSelected.prompts.length });
+  }
   const available = Math.max(0, width - displayWidth(right) - 1);
   const text = truncateToWidth(hints, available);
   const gap = Math.max(0, width - displayWidth(text) - displayWidth(right));
@@ -333,10 +369,11 @@ function footerHints(view, width, colors) {
  */
 export function renderFrame(view, width, height) {
   const colors = view.colors;
+  const t = view.t ?? createTranslator(view.config?.language ?? localeFromEnv());
   const w = Math.max(20, width);
   const h = Math.max(6, height);
   const lines = new Array(h).fill("");
-  lines[0] = renderHeader(view, w, colors);
+  lines[0] = renderHeader(view, w, colors, t);
 
   const bodyTop = 1;
   const footerRow = h - 1;
@@ -350,12 +387,12 @@ export function renderFrame(view, width, height) {
     stack.push(style(truncateToWidth(` ${view.toast.text}`, w), view.toast.tone === "error" ? colors.error : colors.success, { bold: true }));
   }
   if (!view.connection.ok && view.connection.error) {
-    for (const line of wrapText(` Sin conexión: ${view.connection.error}`, w).slice(0, 2)) {
+    for (const line of wrapText(` ${t("render.noConnection", { error: view.connection.error })}`, w).slice(0, 2)) {
       stack.push(style(line, colors.error));
     }
   }
-  const prompt = promptPanel(view, w, colors);
-  const approval = !prompt ? approvalPanel(view, w, colors) : null;
+  const prompt = promptPanel(view, w, colors, t);
+  const approval = !prompt ? approvalPanel(view, w, colors, t) : null;
   let stackCursorRow = null;
   let stackCursorCol = 0;
   if (prompt) {
@@ -368,7 +405,7 @@ export function renderFrame(view, width, height) {
   } else if (approval) {
     stack.push(...approval.lines);
   } else {
-    const input = inputBlock(view, w, colors);
+    const input = inputBlock(view, w, colors, t);
     const offset = stack.length;
     stack.push(...input.lines);
     if (input.cursorRowOffset !== null && input.cursorRowOffset !== undefined) {
@@ -377,13 +414,15 @@ export function renderFrame(view, width, height) {
     }
   }
   if (view.hidePrompt && view.pendingForSelected?.prompts?.length && !prompt && !approval) {
-    stack.push(style(truncateToWidth(` ▲ Hay ${view.pendingForSelected.prompts.length} pregunta(s) esperando · Ctrl+G para responder`, w), colors.prompt, { bold: true }));
+    stack.push(style(truncateToWidth(t("render.footerPromptHidden", { count: view.pendingForSelected.prompts.length }), w), colors.prompt, { bold: true }));
   }
   if (view.hideApproval && view.pendingForSelected?.approvals?.length && !prompt && !approval) {
-    stack.push(style(truncateToWidth(` ▲ Hay ${view.pendingForSelected.approvals.length} permiso(s) esperando · Ctrl+A para revisar`, w), colors.approval, { bold: true }));
+    stack.push(style(truncateToWidth(t("render.footerApprovalHidden", { count: view.pendingForSelected.approvals.length }), w), colors.approval, { bold: true }));
   }
-  if (view.sending) {
-    stack.push(style(" Enviando…", colors.dim, { dim: true }));
+  if (view.uploading) {
+    stack.push(style(` ${t("render.uploadingBanner")}`, colors.dim, { dim: true }));
+  } else if (view.sending) {
+    stack.push(style(` ${t("render.sendingBanner")}`, colors.dim, { dim: true }));
   }
 
   // If the bottom stack is taller than the body, keep its last lines.
@@ -413,7 +452,7 @@ export function renderFrame(view, width, height) {
   const dashboard = view.mode === "dashboard" && w >= MIN_DASHBOARD_WIDTH;
   const sidebarWidth = dashboard ? Math.min(view.config.sidebarWidth, Math.max(18, w - 46)) : 0;
   const chatWidth = dashboard ? w - sidebarWidth - 3 : w;
-  const chatLines = transcriptLines(view, chatWidth, colors);
+  const chatLines = transcriptLines(view, chatWidth, colors, t);
   const total = chatLines.length;
   const maxOffset = Math.max(0, total - chatRows);
   const scrollOffset = Math.max(0, Math.min(view.scrollOffset, maxOffset));
@@ -429,7 +468,7 @@ export function renderFrame(view, width, height) {
 
   let sidebarLines = [];
   if (dashboard) {
-    sidebarLines = buildSidebar(view, sidebarWidth, colors, Math.max(0, chatRows));
+    sidebarLines = buildSidebar(view, sidebarWidth, colors, Math.max(0, chatRows), t);
   }
   for (let i = 0; i < chatRows; i += 1) {
     const row = chatTop + i;
@@ -440,7 +479,7 @@ export function renderFrame(view, width, height) {
     }
   }
 
-  lines[footerRow] = footerHints({ ...view, scrollOffset }, w, colors);
+  lines[footerRow] = footerHints({ ...view, scrollOffset }, w, colors, t);
   // Cursor is only valid inside the visible body.
   if (cursor && (cursor.row < bodyTop || cursor.row >= bodyBottom || cursor.col >= w)) {
     cursor = { row: Math.min(Math.max(cursor.row, bodyTop), bodyBottom - 1), col: Math.min(cursor.col, Math.max(0, w - 1)) };
@@ -448,10 +487,10 @@ export function renderFrame(view, width, height) {
   return { lines, cursor };
 }
 
-function buildSidebar(view, width, colors, rows) {
+function buildSidebar(view, width, colors, rows, t) {
   const out = [];
   if (rows <= 0) return out;
-  out.push(style(truncateToWidth(` Agentes (${view.agents.length})`, width), colors.dim, { dim: true, bold: true }));
+  out.push(style(truncateToWidth(t("render.sidebarTitle", { count: view.agents.length }), width), colors.dim, { dim: true, bold: true }));
   const listRows = rows - 1;
   if (listRows <= 0) return out;
   const selectedIndex = Math.max(0, view.agents.findIndex((agent) => agent.id === view.selectedId));
@@ -463,7 +502,7 @@ function buildSidebar(view, width, colors, rows) {
   for (const agent of visible) {
     const status = view.derivedStatus(agent.id);
     const glyph = view.config.glyphs[status] ?? "·";
-    const detail = statusDetail(agent, status, view.pendingByAgent?.get(agent.id), view.now);
+    const detail = statusDetail(agent, status, view.pendingByAgent?.get(agent.id), view.now, t);
     const selected = agent.id === view.selectedId;
     if (selected) {
       const plain = ` ${glyph} ${truncateToWidth(agent.name, Math.max(4, width - 8))}  ${detail}`;
@@ -481,7 +520,7 @@ function buildSidebar(view, width, colors, rows) {
   }
   if (view.agents.length > listRows) {
     out[out.length - 1] = style(
-      truncateToWidth(` ${selectedIndex + 1}/${view.agents.length} · Tab para cambiar`, width),
+      truncateToWidth(t("render.sidebarPosition", { index: selectedIndex + 1, total: view.agents.length }), width),
       colors.dim,
       { dim: true },
     );

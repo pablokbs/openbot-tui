@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { automationDirectory } from "./config.mjs";
+import { createTranslator, localeFromEnv, resolveLocale } from "./i18n.mjs";
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "http", stale = false } = {}) {
@@ -18,9 +19,10 @@ export function agentPath(agentId) {
 }
 
 export class OpenBotApi {
-  constructor({ directory, env = process.env, platform = process.platform, fetchImpl = globalThis.fetch } = {}) {
+  constructor({ directory, env = process.env, platform = process.platform, fetchImpl = globalThis.fetch, t } = {}) {
     this.directory = directory || automationDirectory(env, platform);
     this.fetchImpl = fetchImpl;
+    this.t = t ?? createTranslator(localeFromEnv(env));
     this.connection = null;
     this.supportsDelivery = true;
   }
@@ -37,10 +39,7 @@ export class OpenBotApi {
       return connection;
     } catch {
       this.connection = null;
-      throw new ApiError(
-        `OpenBot no está corriendo, o ningún agente tiene "Local scripts" activado (faltan archivos en ${this.directory}).`,
-        { code: "unreachable" },
-      );
+      throw new ApiError(this.t("api.notRunning", { directory: this.directory }), { code: "unreachable" });
     }
   }
 
@@ -66,7 +65,9 @@ export class OpenBotApi {
         }
         const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
         throw new ApiError(
-          timedOut ? `OpenBot no respondió a tiempo (${method} ${path}).` : `OpenBot no responde en ${connection.url}.`,
+          timedOut
+            ? this.t("api.timeout", { method, path })
+            : this.t("api.unreachable", { url: connection.url }),
           { code: "unreachable", stale: true },
         );
       }
@@ -84,7 +85,9 @@ export class OpenBotApi {
         if (next && (next.url !== connection.url || next.token !== connection.token)) continue;
       }
       const message =
-        typeof data?.error === "string" ? data.error : `OpenBot respondió HTTP ${response.status} para ${method} ${path}.`;
+        typeof data?.error === "string"
+          ? data.error
+          : this.t("api.httpError", { status: response.status, method, path });
       throw new ApiError(message, {
         status: response.status,
         code: response.status === 401 || response.status === 403 ? "unreachable" : "http",
@@ -122,11 +125,17 @@ export class OpenBotApi {
     }
   }
 
-  async sendMessage(agentId, text, clientMessageId) {
+  async sendMessage(agentId, text, clientMessageId, { attachmentDraftIds } = {}) {
+    const body = { text, clientMessageId };
+    if (Array.isArray(attachmentDraftIds) && attachmentDraftIds.length > 0) body.attachmentDraftIds = attachmentDraftIds;
     return this.request("POST", `${agentPath(agentId)}/messages`, {
-      body: { text, clientMessageId },
+      body,
       timeoutMs: 30000,
     });
+  }
+
+  async uploadAttachment() {
+    throw new ApiError(this.t("api.attachmentsUnsupported"), { status: 400, code: "unsupported" });
   }
 
   async getDelivery(agentId, deliveryId) {
@@ -160,45 +169,110 @@ export function findAgent(agents, reference) {
   return named.length === 1 ? named[0] : null;
 }
 
+function normalizeAttachments(value) {
+  if (!Array.isArray(value)) return [];
+  const attachments = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    if (typeof item.id !== "string" || !item.id) continue;
+    const name = typeof item.name === "string" && item.name ? item.name : item.id;
+    attachments.push({
+      id: item.id,
+      name,
+      mimeType: typeof item.mimeType === "string" ? item.mimeType : "",
+      size: Number.isFinite(item.size) ? item.size : 0,
+      kind: item.kind === "image" ? "image" : "file",
+    });
+  }
+  return attachments;
+}
+
 /**
- * Convert the proposed conversation payload into transcript rows.
- * Unknown fields are ignored; text is always shown as plain text.
+ * Convert the conversation payload into transcript rows.
+ * Assistant commentary items are folded per turn into a single thinking row,
+ * like the desktop app does. Unknown fields are ignored; text is plain text.
  */
-export function normalizeTranscript(payload, { agentName = "Agente" } = {}) {
+export function normalizeTranscript(payload, { agentName, locale, t } = {}) {
+  const tr = t ?? createTranslator(resolveLocale(locale, localeFromEnv()));
+  const label = agentName || tr("common.agent");
   const messages = Array.isArray(payload?.messages) ? payload.messages : Array.isArray(payload) ? payload : [];
   const rows = [];
+  const thinkingByTurn = new Map();
   for (const message of messages) {
     if (!message || typeof message !== "object") continue;
+    if (message.delivery?.status === "queued" || message.delivery?.status === "cancelled") continue;
+    if (message.itemType === "agent_welcome" || message.itemType === "channel_resume") continue;
     const id = typeof message.id === "string" ? message.id : null;
+    if (!id) continue;
     const text = typeof message.text === "string" ? message.text : "";
-    if (!id || text.trim() === "") continue;
+    const attachments = normalizeAttachments(message.attachments);
+    if (text.trim() === "" && attachments.length === 0) continue;
     const author = message.author;
     let role;
-    let label;
+    let messageLabel;
     if (author === "user") {
       role = "user";
-      label = "Tú";
+      messageLabel = tr("common.you");
     } else if (author === "assistant") {
       role = "assistant";
-      label = agentName;
+      messageLabel = label;
     } else if (author === "agent") {
       role = "assistant";
-      label = "Otro agente";
+      messageLabel = tr("common.otherAgent");
     } else if (author === "system") {
       role = "system";
-      label = "Sistema";
+      messageLabel = tr("common.system");
     } else {
       continue;
     }
-    rows.push({
+    const createdAt = typeof message.createdAt === "string" ? message.createdAt : "";
+    const streaming = message.status === "streaming";
+    const failed = message.status === "failed" || message.status === "interrupted";
+
+    if (role === "assistant" && message.itemType === "commentary") {
+      const key = typeof message.turnId === "string" && message.turnId ? message.turnId : id;
+      const existing = thinkingByTurn.get(key);
+      if (existing) {
+        if (text.trim() !== "") {
+          existing.items.push(text);
+          existing.itemIds.push(id);
+        }
+        existing.streaming = existing.streaming || streaming;
+        existing.failed = existing.failed || failed;
+        continue;
+      }
+      if (text.trim() === "") continue;
+      const thinking = {
+        id: `thinking:${key}`,
+        kind: "thinking",
+        role: "assistant",
+        label,
+        text: "",
+        items: [text],
+        itemIds: [id],
+        createdAt,
+        streaming,
+        failed,
+      };
+      thinkingByTurn.set(key, thinking);
+      rows.push(thinking);
+      continue;
+    }
+
+    const row = {
       id,
       role,
-      label,
+      label: messageLabel,
       text,
-      createdAt: typeof message.createdAt === "string" ? message.createdAt : "",
-      streaming: message.status === "streaming",
-      failed: message.status === "failed" || message.status === "interrupted",
-    });
+      createdAt,
+      streaming,
+      failed,
+    };
+    if (attachments.length > 0) row.attachments = attachments;
+    rows.push(row);
+  }
+  for (const row of thinkingByTurn.values()) {
+    row.text = row.items.filter((item) => item.trim() !== "").join("\n");
   }
   return rows;
 }

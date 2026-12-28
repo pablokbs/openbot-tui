@@ -1,8 +1,10 @@
 // Signal handshake for remote sessions: exchange the session ticket for a
 // team-relay-v1 grant. Mirrors the desktop client timing and messages.
 
+import { createTranslator, localeFromEnv } from "../i18n.mjs";
+
 // Signal: exchange the session ticket for a team-relay-v1 grant.
-export function requestRelayGrant({ signalUrl, ticket, debug = () => {} }) {
+export function requestRelayGrant({ signalUrl, ticket, debug = () => {}, t = createTranslator(localeFromEnv()) }) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let connectionId = null;
@@ -24,7 +26,7 @@ export function requestRelayGrant({ signalUrl, ticket, debug = () => {} }) {
         resolve({ ...value, socket });
       }
     };
-    const timer = setTimeout(() => finish(new Error("Signal no respondió a tiempo.")), 75_000);
+    const timer = setTimeout(() => finish(new Error(t("signal.timeout"))), 75_000);
 
     socket.addEventListener("open", () => {
       debug(`signal: connected ${signalUrl}`);
@@ -39,9 +41,9 @@ export function requestRelayGrant({ signalUrl, ticket, debug = () => {} }) {
         }),
       );
     });
-    socket.addEventListener("error", () => finish(new Error("No se pudo conectar con Signal.")));
+    socket.addEventListener("error", () => finish(new Error(t("signal.connectFailed"))));
     socket.addEventListener("close", (event) => {
-      finish(new Error(`Signal cerró la conexión (${event.code || "sin código"}).`));
+      finish(new Error(t("signal.closed", { code: event.code || t("signal.noCode") })));
     });
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
@@ -52,7 +54,7 @@ export function requestRelayGrant({ signalUrl, ticket, debug = () => {} }) {
         return;
       }
       if (message.type === "error") {
-        finish(new Error(`Signal rechazó la conexión: ${message.code}${message.message ? ` (${message.message})` : ""}`));
+        finish(new Error(t("signal.rejected", { code: message.code, detail: message.message ? ` (${message.message})` : "" })));
         return;
       }
       if (message.type === "host-waiting") {
@@ -86,9 +88,7 @@ export function requestRelayGrant({ signalUrl, ticket, debug = () => {} }) {
       }
       if (message.type === "team-relay-unavailable") {
         finish(
-          new Error(
-            "El servidor no ofrece el relay team-relay-v1 (versión anterior o modo de red privada).",
-          ),
+          new Error(t("signal.noRelay")),
         );
       }
     });

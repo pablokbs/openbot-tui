@@ -45,7 +45,7 @@ test("normalizeTranscript maps authors and skips unusable rows", () => {
   assert.deepEqual(rows[0], {
     id: "m1",
     role: "user",
-    label: "Tú",
+    label: "You",
     text: "hola",
     createdAt: "2026-01-01T00:00:00Z",
     streaming: false,
@@ -55,13 +55,13 @@ test("normalizeTranscript maps authors and skips unusable rows", () => {
   assert.equal(rows[1].role, "assistant");
   assert.equal(rows[1].streaming, true);
   assert.equal(rows[1].createdAt, "2026-01-01T00:00:01Z");
-  assert.equal(rows[2].label, "Otro agente");
+  assert.equal(rows[2].label, "Another agent");
   assert.equal(rows[2].failed, true);
-  assert.equal(rows[3].label, "Sistema");
+  assert.equal(rows[3].label, "System");
   assert.equal(rows[3].failed, true);
   assert.equal(rows[3].createdAt, "");
   assert.deepEqual(normalizeTranscript([{ id: "x", author: "assistant", text: "hola" }]), [
-    { id: "x", role: "assistant", label: "Agente", text: "hola", createdAt: "", streaming: false, failed: false },
+    { id: "x", role: "assistant", label: "Agent", text: "hola", createdAt: "", streaming: false, failed: false },
   ]);
   assert.deepEqual(normalizeTranscript(null), []);
   assert.deepEqual(normalizeTranscript({ messages: "no" }), []);
@@ -247,4 +247,102 @@ test("403 responses use the unreachable code", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+
+test("normalizeTranscript folds assistant commentary per turn into one thinking row", () => {
+  const payload = {
+    messages: [
+      {
+        id: "c1",
+        author: "assistant",
+        itemType: "commentary",
+        turnId: "turn-1",
+        text: "First thought",
+        createdAt: "2026-01-01T00:00:00Z",
+        status: "streaming",
+      },
+      {
+        id: "c2",
+        author: "assistant",
+        itemType: "commentary",
+        turnId: "turn-1",
+        text: "Second thought",
+        status: "completed",
+      },
+      {
+        id: "c3",
+        author: "assistant",
+        itemType: "commentary",
+        turnId: "turn-2",
+        text: "Another turn",
+        status: "completed",
+      },
+      {
+        id: "a1",
+        author: "assistant",
+        itemType: "final_answer",
+        turnId: "turn-1",
+        text: "Final answer",
+        status: "completed",
+      },
+      {
+        id: "w1",
+        author: "assistant",
+        itemType: "agent_welcome",
+        turnId: "turn-1",
+        text: "Welcome",
+      },
+      {
+        id: "q1",
+        author: "assistant",
+        itemType: "commentary",
+        turnId: "turn-3",
+        text: "Queued thought",
+        delivery: { status: "queued" },
+      },
+    ],
+  };
+  const rows = normalizeTranscript(payload, { agentName: "Ada" });
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].kind, "thinking");
+  assert.equal(rows[0].id, "thinking:turn-1");
+  assert.equal(rows[0].text, "First thought\nSecond thought");
+  assert.deepEqual(rows[0].items, ["First thought", "Second thought"]);
+  assert.deepEqual(rows[0].itemIds, ["c1", "c2"]);
+  assert.equal(rows[0].streaming, true);
+  assert.equal(rows[1].kind, "thinking");
+  assert.equal(rows[1].text, "Another turn");
+  assert.equal(rows[1].streaming, false);
+  assert.equal(rows[2].role, "assistant");
+  assert.equal(rows[2].kind, undefined);
+  assert.equal(rows[2].text, "Final answer");
+});
+
+test("normalizeTranscript keeps attachment-only messages and names", () => {
+  const rows = normalizeTranscript({
+    messages: [
+      {
+        id: "a1",
+        author: "user",
+        text: "",
+        status: "completed",
+        attachments: [{ id: "att-1", name: "screenshot.png", mimeType: "image/png", size: 2048, kind: "image" }],
+      },
+    ],
+  });
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].attachments, [
+    { id: "att-1", name: "screenshot.png", mimeType: "image/png", size: 2048, kind: "image" },
+  ]);
+});
+
+test("OpenBotApi rejects local attachment uploads with a clear error", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  const api = new OpenBotApi({ directory: fake.directory });
+  await assert.rejects(
+    () => api.uploadAttachment({ name: "shot.png", mimeType: "image/png", bytes: Buffer.from([1]) }),
+    (error) => error.code === "unsupported" && /remote mode/u.test(error.message),
+  );
 });

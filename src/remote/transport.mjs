@@ -16,6 +16,7 @@ import {
   verify,
 } from "node:crypto";
 import { inflateRawSync, inflateSync } from "node:zlib";
+import { defaultTranslator } from "../i18n.mjs";
 
 const CHANNELS = ["rpc", "events", "files", "desktop", "egress"];
 const ACK = 255;
@@ -250,28 +251,35 @@ class PayloadDecoder {
 }
 
 function encodePayload(data, maximumPayload) {
-  if (typeof data === "string") {
-    const plain = Buffer.from(data, "utf8");
+  const isText = typeof data === "string";
+  let plain;
+  if (isText) {
+    plain = Buffer.from(data, "utf8");
     if (plain.length > MAX_JSON_BYTES) throw new Error("Payload exceeds the protocol limit.");
     if (plain.length <= maximumPayload) return [data];
-    const maximumChunk = maximumPayload - FRAME_HEADER_BYTES;
-    if (maximumChunk <= 0) throw new Error("Relay frame is too small.");
-    const messageId = randomBytes(4).readUInt32BE(0);
-    const frames = [];
-    for (let offset = 0; offset < plain.length; offset += maximumChunk) {
-      const chunk = plain.subarray(offset, Math.min(plain.length, offset + maximumChunk));
-      const frame = Buffer.alloc(FRAME_HEADER_BYTES + chunk.length);
-      frame.writeUInt32BE(FRAME_MAGIC, 0);
-      frame.writeUInt32BE(messageId, 4);
-      frame.writeUInt32BE(plain.length, 8);
-      frame.writeUInt32BE(offset, 12);
-      frame[16] = FRAME_TEXT;
-      chunk.copy(frame, FRAME_HEADER_BYTES);
-      frames.push(frame);
+  } else {
+    if (!(data instanceof Uint8Array || data instanceof ArrayBuffer || Buffer.isBuffer(data))) {
+      throw new Error("Unsupported payload type.");
     }
-    return frames;
+    plain = Buffer.isBuffer(data) ? data : Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+    if (plain.length === 0 || plain.length > MAX_BINARY_BYTES) throw new Error("Payload exceeds the protocol limit.");
   }
-  throw new Error("The proof of concept only sends text payloads.");
+  const maximumChunk = maximumPayload - FRAME_HEADER_BYTES;
+  if (maximumChunk <= 0) throw new Error("Relay frame is too small.");
+  const messageId = randomBytes(4).readUInt32BE(0);
+  const frames = [];
+  for (let offset = 0; offset < plain.length; offset += maximumChunk) {
+    const chunk = plain.subarray(offset, Math.min(plain.length, offset + maximumChunk));
+    const frame = Buffer.alloc(FRAME_HEADER_BYTES + chunk.length);
+    frame.writeUInt32BE(FRAME_MAGIC, 0);
+    frame.writeUInt32BE(messageId, 4);
+    frame.writeUInt32BE(plain.length, 8);
+    frame.writeUInt32BE(offset, 12);
+    frame[16] = isText ? FRAME_TEXT : FRAME_BINARY;
+    chunk.copy(frame, FRAME_HEADER_BYTES);
+    frames.push(frame);
+  }
+  return frames;
 }
 
 // Client side of the encrypted WebSocket relay (team-relay-v1).
@@ -543,6 +551,7 @@ export class TeamSession {
   #snapshot = null;
   #snapshotWaiters = [];
   #lastEventSequence = 0;
+  #uploads = new Map();
 
   constructor({
     relay,
@@ -569,6 +578,7 @@ export class TeamSession {
       Array.isArray(capabilities) && capabilities.length > 0 ? [...capabilities] : [capabilityMarker];
     this.absent = Array.isArray(absent) ? [...absent] : null;
     this.debug = debug;
+    this.t = defaultTranslator();
     this.binding = null;
     this.compatibility = null;
     this.events = [];
@@ -613,6 +623,10 @@ export class TeamSession {
 
   #onData(channel, data) {
     if (this.#closed) return;
+    if (channel === "files") {
+      this.#onFileData(data);
+      return;
+    }
     if (channel === "rpc") {
       if (typeof data !== "string") return this.#fail(new Error("Team RPC data is not text."));
       let frame;
@@ -644,6 +658,24 @@ export class TeamSession {
       this.relay
         .send("events", JSON.stringify({ version: 2, type: "event-ack", throughSequence: frame.sequence }))
         .catch(() => {});
+    }
+  }
+
+  #onFileData(data) {
+    if (typeof data !== "string") return;
+    let frame;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!frame || frame.version !== 2 || typeof frame.transferId !== "string") return;
+    const upload = this.#uploads.get(frame.transferId);
+    if (!upload) return;
+    if (frame.type === "file-ack" && Number.isSafeInteger(frame.receivedThrough)) {
+      upload.ack(frame.receivedThrough);
+    } else if (frame.type === "file-cancel") {
+      upload.cancel(typeof frame.reason === "string" ? frame.reason : "cancelled");
     }
   }
 
@@ -783,7 +815,7 @@ export class TeamSession {
     this.#authReject = null;
   }
 
-  request(method, path, body = null, timeoutMs = 30_000) {
+  request(method, path, body = null, timeoutMs = 30_000, { bodyTransferId, contentType } = {}) {
     if (!this.#authenticated) return Promise.reject(new Error("The team session is not authenticated."));
     const requestId = `poc-${randomUUID()}`;
     return new Promise((resolve, reject) => {
@@ -795,9 +827,11 @@ export class TeamSession {
       const payload = {
         method,
         path,
-        body,
+        body: bodyTransferId ? null : body,
         capabilities: this.capabilities,
         ...(this.absent ? { absent: this.absent } : {}),
+        ...(bodyTransferId ? { bodyTransferId } : {}),
+        ...(contentType ? { contentType } : {}),
       };
       const frame = {
         version: 2,
@@ -816,6 +850,104 @@ export class TeamSession {
     });
   }
 
+  /**
+   * Send a file to the host over the "files" channel using the v2 file
+   * transfer protocol. Resolves when the host confirmed every byte.
+   */
+  async uploadFile({ name = "upload", mimeType = "application/octet-stream", bytes, timeoutMs = 60_000 }) {
+    if (!this.#authenticated) throw new Error("The team session is not authenticated.");
+    if (this.#closed) throw new Error("The team session is closed.");
+    const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (buffer.length > 100 * 1024 * 1024) throw new Error("The attachment is too large.");
+    const transferId = randomUUID();
+    const sha256 = createHash("sha256").update(buffer).digest("hex");
+    const state = { receivedThrough: -1, failure: null, waiter: null, timer: null };
+    const settle = () => {
+      const waiter = state.waiter;
+      if (!waiter) return;
+      state.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.resolve();
+    };
+    const fail = (error) => {
+      if (!state.failure) state.failure = error;
+      settle();
+    };
+    const arm = () => {
+      clearTimeout(state.timer);
+      state.timer = setTimeout(() => fail(new Error(`File transfer timed out: ${name}`)), timeoutMs);
+      state.timer.unref?.();
+    };
+    const waitFor = (predicate) => {
+      if (state.failure) return Promise.reject(state.failure);
+      if (predicate()) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (state.waiter) state.waiter = null;
+          reject(new Error(`File transfer timed out: ${name}`));
+        }, timeoutMs);
+        timer.unref?.();
+        state.waiter = {
+          timer,
+          resolve: () => {
+            clearTimeout(timer);
+            if (state.failure) reject(state.failure);
+            else resolve();
+          },
+        };
+      });
+    };
+    const upload = {
+      ack(receivedThrough) {
+        if (receivedThrough > state.receivedThrough) {
+          state.receivedThrough = receivedThrough;
+          arm();
+          settle();
+        }
+      },
+      cancel(reason) {
+        fail(new Error(`File transfer cancelled: ${reason}`));
+      },
+    };
+    this.#uploads.set(transferId, upload);
+    arm();
+    try {
+      await this.relay.send(
+        "files",
+        JSON.stringify({
+          version: 2,
+          type: "file-open",
+          transferId,
+          name,
+          mimeType,
+          size: buffer.length,
+          sha256,
+        }),
+      );
+      // Wait for the host to accept the transfer (ack with receivedThrough 0).
+      while (state.receivedThrough < 0) await waitFor(() => state.receivedThrough >= 0);
+
+      const transferBytes = Buffer.from(transferId, "utf8");
+      const chunkBytes = 60 * 1024;
+      for (let offset = 0; offset < buffer.length; offset += chunkBytes) {
+        const chunk = buffer.subarray(offset, Math.min(buffer.length, offset + chunkBytes));
+        const frame = Buffer.alloc(10 + transferBytes.length + chunk.length);
+        frame[0] = 2;
+        frame[1] = transferBytes.length;
+        transferBytes.copy(frame, 2);
+        frame.writeBigUInt64BE(BigInt(offset), 2 + transferBytes.length);
+        chunk.copy(frame, 10 + transferBytes.length);
+        await this.relay.send("files", frame);
+      }
+      while (state.receivedThrough < buffer.length) await waitFor(() => state.receivedThrough >= buffer.length);
+      await this.relay.send("files", JSON.stringify({ version: 2, type: "file-complete", transferId }));
+      return transferId;
+    } finally {
+      clearTimeout(state.timer);
+      this.#uploads.delete(transferId);
+    }
+  }
+
   #fail(error) {
     if (this.#closed) return;
     const reason = error instanceof Error ? error : new Error(String(error));
@@ -827,6 +959,8 @@ export class TeamSession {
       pending.reject(reason);
     }
     this.#pending.clear();
+    for (const upload of this.#uploads.values()) upload.cancel("connection closed");
+    this.#uploads.clear();
     for (const waiter of this.#snapshotWaiters) {
       clearTimeout(waiter.timer);
       if (waiter.retry) clearTimeout(waiter.retry);

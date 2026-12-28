@@ -1,284 +1,347 @@
 # openbot-terminal
 
-Cliente de terminal para OpenBot. Corre dentro de un multiplexor (Herdr, Rex,
-tmux, o cualquier terminal) y muestra el estado de cada agente, la conversación
-y los permisos que esperan una respuesta.
+Terminal client for OpenBot. It runs in a multiplexer (Herdr, Rex, tmux, or any
+terminal) and shows each agent state, the conversation, and the permissions
+that wait for an answer.
 
-Dos cosas que aporta:
+The client has two parts:
 
-- **Un panel interactivo** para chatear con los agentes, responder preguntas y
-  aprobar o rechazar permisos, sin la aplicación de escritorio.
-- **OSC 7501** (Program Status Protocol, revisión 0.4) para que la terminal
-  muestre el estado de cada agente por panel: `idle`, `working`, `done`,
-  `blocked` y `error`.
+- **An interactive panel** to chat with agents, answer questions, and approve or
+  reject permissions without the desktop application.
+- **OSC 7501** (Program Status Protocol, revision 0.4) so the terminal shows
+  each agent state per pane: `idle`, `working`, `done`, `blocked`, and `error`.
 
-No tiene dependencias. La conexión local funciona con Node.js 18 o más; la conexión remota necesita Node.js 22 o más.
+The client has no dependencies. Local mode uses Node.js 18 or later. Remote
+mode uses Node.js 22 or later. You can also use a standalone binary without
+Node.js.
 
-## Requisitos
+The interface is in English by default. Spanish is available with
+`--lang es`, the `OPENBOT_TUI_LANG=es` environment variable, or
+`"language": "es"` in `config.json`.
 
-- Node.js 18 o más para el modo local, o Node.js 22 o más para el modo remoto.
-- En modo local, OpenBot corriendo con al menos un agente que tenga **Local scripts**
-  activado. El cliente lee la carpeta de automatización para obtener la URL y el
-  token:
+## Requirements
 
-  | Sistema | Carpeta |
+- For source use: Node.js 18 or later for local mode, or Node.js 22 or later for
+  remote mode.
+- For local mode: OpenBot must run, and at least one agent must have **Local
+  scripts** enabled. The client reads the automation folder to get the URL and
+  the token:
+
+  | System | Folder |
   | --- | --- |
   | macOS | `~/Library/Application Support/OpenBot/automation` |
-  | Linux | `$XDG_CONFIG_HOME/OpenBot/automation` o `~/.config/OpenBot/automation` |
+  | Linux | `$XDG_CONFIG_HOME/OpenBot/automation` or `~/.config/OpenBot/automation` |
   | Windows | `%APPDATA%\OpenBot\automation` |
 
-  Si OpenBot no está corriendo o ningún agente tiene Local scripts activado,
-  el cliente lo dice y no intenta adivinar.
-- En modo remoto, una cuenta de OpenBot y un servidor de la cuenta con
-  `team-relay-v1`. El cliente pide un código por correo; no usa la contraseña
-  ni las claves de la aplicación de escritorio.
+  If OpenBot does not run, or if no agent has Local scripts enabled, the client
+  reports it and does not guess.
+- For remote mode: an OpenBot account and an account server with
+  `team-relay-v1`. The client requests an email code. It does not use a password
+  or the desktop application keys.
+- For screenshot paste: on Linux, install `wl-paste` (Wayland) or `xclip`
+  (X11). On macOS, install `pngpaste`. On Windows, use PowerShell.
 
-## Instalación
+## Installation
+
+### Standalone binary
+
+The release workflow builds binaries for Linux, macOS, and Windows. Download
+the file for your system from the GitHub releases page, mark it executable,
+and run it directly:
+
+```sh
+chmod +x openbot-terminal-linux-x64
+./openbot-terminal-linux-x64 help
+```
+
+The binary does not use Node.js. You do not need a `node` prefix.
+
+To build a binary locally, install Bun and run:
+
+```sh
+bun run build:binary
+./dist/openbot-terminal help
+```
+
+### From source
 
 ```sh
 cd openbot-tui
 node openbot-terminal.mjs help
 ```
 
-Para instalarlo como comando global:
+To install it as a global command:
 
 ```sh
 npm install -g .
 ```
 
-## Uso
+## Use
 
 ```sh
-# Panel con la lista de agentes, la conversación y los permisos.
+# Panel with the agent list, the conversation, and permissions.
 openbot-terminal
 
-# Un agente por panel: así se usa en un multiplexor.
-openbot-terminal watch Desarrollador
+# One agent per pane, as used in a multiplexer.
+openbot-terminal watch Developer
 
-# Una sola lectura, con código de salida 3 si algún agente espera a una persona.
+# One read. Exit code 3 when an agent waits for a person.
 openbot-terminal status
 openbot-terminal status --json
 
-# Solo los registros OSC 7501, sin interfaz.
+# Only the OSC 7501 records, without the interface.
 openbot-terminal osc --once --force-osc
 
-# Archivo de configuración.
+# Interface language.
+openbot-terminal --lang es
+OPENBOT_TUI_LANG=es openbot-terminal
+
+# Configuration file.
 openbot-terminal config path
 openbot-terminal config init
 openbot-terminal config show
 ```
 
-### Servidor remoto
+### Remote server
 
-El comando `--server` usa la cuenta de OpenBot, Signal y el relay cifrado
-`team-relay-v1`. No hace falta una URL ni que el servidor escuche en internet.
+The `--server` option uses the OpenBot account, Signal, and the encrypted
+`team-relay-v1` relay. You do not need a URL, and the server does not need to
+listen on the internet.
 
 ```sh
-# Iniciar sesión: OpenBot envía un código al correo.
+# Start sign-in. OpenBot sends a code to the email address.
 openbot-terminal login <email>
-openbot-terminal verify <código>
+openbot-terminal verify <code>
 
-# Ver los servidores de la cuenta.
+# List the account servers.
 openbot-terminal servers
 
-# Panel, lectura o vigilancia contra un servidor y un agente.
-openbot-terminal --server "<nombre|id>"
-openbot-terminal status --server "<nombre|id>" --json
-openbot-terminal watch "<agente>" --server "<nombre|id>"
+# Panel, status, or watch against a server and an agent.
+openbot-terminal --server "<name|id>"
+openbot-terminal status --server "<name|id>" --json
+openbot-terminal watch "<agent>" --server "<name|id>"
 ```
 
-Se pueden abrir varios paneles contra servidores y agentes distintos: cada
-proceso elige su servidor con `--server` y su agente con `--agent` o como
-argumento de `watch`.
+You can open more than one panel against different servers and agents. Each
+process selects its server with `--server` and its agent with `--agent` or as
+the `watch` argument.
 
-La sesión de cuenta y la clave del cliente remoto se guardan por separado en
-la carpeta de OpenBot, con permisos `0600`:
+The account session and the remote client key are stored separately in the
+OpenBot folder with permissions `0600`:
 
 - `~/.config/OpenBot/terminal/remote-auth.json`
 - `~/.config/OpenBot/terminal/remote-identity.json`
 
-En macOS y Windows usan la misma carpeta del perfil que `config.json`.
-`OPENBOT_TERMINAL_ACCOUNT_FILE` y `OPENBOT_TERMINAL_IDENTITY_FILE` cambian esas
-rutas.
+On macOS and Windows, the client uses the same profile folder as `config.json`.
+`OPENBOT_TERMINAL_ACCOUNT_FILE` and `OPENBOT_TERMINAL_IDENTITY_FILE` change
+these paths.
 
-### En Herdr, Rex o tmux
+### In Herdr, Rex, or tmux
 
-Cada panel corre un agente y el multiplexor muestra el estado de cada uno:
+Each pane runs one agent, and the multiplexer shows the state of each agent:
 
 ```sh
-# tmux: un panel por agente.
+# tmux: one pane per agent.
 tmux new-window -nMovies 'openbot-terminal watch Movies'
 tmux new-window -nNews   'openbot-terminal watch News'
 tmux new-window -nSales  'openbot-terminal watch Sales'
 ```
 
-El comando `watch` siempre usa el modo de un solo agente, porque el estado se
-reporta en el registro raíz de la terminal.
+The `watch` command always uses single-agent mode, because it reports state in
+the terminal root record.
 
-> **Nota sobre tmux.** tmux no reenvía secuencias OSC 7501 a la terminal que lo
-> contiene. Herdr y Rex sí. Con tmux, el estado se ve dentro del panel del
-> cliente (el encabezado y la barra lateral), pero no en el borde de la
-> ventana.
+> **Note about tmux.** tmux does not forward OSC 7501 sequences to the terminal
+> that contains it. Herdr and Rex do forward them. With tmux, you see the state
+> in the client panel (the header and the sidebar), but not at the window edge.
 
-### Con muchos agentes en un panel
+### With many agents in one panel
 
-El modo por defecto es un panel con la lista de agentes a la izquierda y la
-conversación del agente seleccionado a la derecha. `Tab` y `Shift+Tab` cambian
-de agente. Cuando el panel es angosto (menos de 68 columnas) la lista se
-oculta y queda solo la conversación.
+The default mode is a panel with the agent list on the left and the selected
+agent conversation on the right. `Tab` and `Shift+Tab` change the agent. When
+the panel is narrow (less than 68 columns), the list is hidden and only the
+conversation remains.
 
-## Teclas
+### Thinking and final answers
 
-| Tecla | Acción |
+Assistant `commentary` messages are grouped by turn. The client shows them as one
+compact dim grey `⋯ Thinking` block. Final answers remain normal assistant
+messages. This matches the desktop application projection.
+
+### Screenshot paste
+
+Press `Ctrl+V` in the panel to read an image from the clipboard. The client adds
+it as a pending attachment. Press `Enter` to upload the attachment and send it
+with the message. You can send an image without text. To remove the last pending
+attachment when the input is empty, press `Backspace`.
+
+Screenshot attach is available in remote mode. The client uploads the image
+over the encrypted relay and sends the attachment draft ID with the message. In
+local mode, the client reports a clear error because the local automation API
+does not have an attachment route.
+
+The limit is 25 MB per screenshot. The image must be PNG, JPEG, WebP, GIF, or
+BMP. For tests and scripts, set `OPENBOT_TUI_CLIPBOARD_IMAGE` to an image path
+to override the system clipboard reader.
+
+## Keys
+
+| Key | Action |
 | --- | --- |
-| `Tab` / `Shift+Tab` | Agente siguiente o anterior |
-| `Ctrl+B` | Mostrar u ocultar el panel de agentes |
-| `PgUp` / `PgDn` | Desplazar la conversación |
-| `Alt+↑` / `Alt+↓` | Desplazar de a una línea |
-| `Ctrl+G` | Ver las preguntas pospuestas |
-| `Ctrl+A` | Ver los permisos pospuestos |
-| `Enter` | Enviar el mensaje |
-| `Ctrl+J` | Nueva línea dentro del mensaje |
-| `↑` / `↓` | Historial de mensajes enviados |
-| `Ctrl+U` / `Ctrl+K` | Borrar hasta el inicio o hasta el final de la línea |
-| `Ctrl+W` | Borrar la palabra anterior |
-| `Ctrl+C` / `Ctrl+Q` | Salir |
+| `Tab` / `Shift+Tab` | Next or previous agent |
+| `Ctrl+B` | Show or hide the agent panel |
+| `PgUp` / `PgDn` | Scroll the conversation |
+| `Alt+↑` / `Alt+↓` | Scroll one line |
+| `Ctrl+G` | Show postponed questions |
+| `Ctrl+A` | Show postponed permissions |
+| `Ctrl+V` | Paste a screenshot from the clipboard |
+| `Enter` | Send the message |
+| `Ctrl+J` | New line in the message |
+| `↑` / `↓` | Sent message history |
+| `Ctrl+U` / `Ctrl+K` | Delete to the start or end of the line |
+| `Ctrl+W` | Delete the previous word |
+| `Ctrl+C` / `Ctrl+Q` | Quit |
 
-En una pregunta: `↑` y `↓` eligen, `1` a `9` responden, `Espacio` marca una
-opción (pregunta de opción múltiple) y `Enter` envía. `Esc` pospone la
-pregunta.
+In a question, `↑` and `↓` choose, `1` to `9` answer, `Space` marks an option
+(multiple-choice question), and `Enter` sends. `Esc` postpones the question.
 
-En un permiso: `A` aprueba, `R` rechaza y `Esc` pospone.
+In a permission, `A` approves, `R` rejects, and `Esc` postpones.
 
-Todas las teclas se pueden cambiar en `config.json` (ver `keys`).
+You can change all keys in `config.json` (see `keys`).
 
-## Configuración
+## Configuration
 
-El archivo vive en la carpeta del perfil de OpenBot:
+The file is in the OpenBot profile folder:
 
-| Sistema | Ruta |
+| System | Path |
 | --- | --- |
 | macOS | `~/Library/Application Support/OpenBot/terminal/config.json` |
-| Linux | `$XDG_CONFIG_HOME/OpenBot/terminal/config.json` o `~/.config/OpenBot/terminal/config.json` |
+| Linux | `$XDG_CONFIG_HOME/OpenBot/terminal/config.json` or `~/.config/OpenBot/terminal/config.json` |
 | Windows | `%APPDATA%\OpenBot\terminal\config.json` |
 
-Se puede cambiar con `--config <archivo>` o con la variable de entorno
-`OPENBOT_TERMINAL_CONFIG`. `openbot-terminal config init` crea un archivo con
-los valores por defecto y `openbot-terminal config show` muestra la
-configuración efectiva.
+Use `--config <file>` or the `OPENBOT_TERMINAL_CONFIG` environment variable to
+change it. `openbot-terminal config init` creates a file with the default
+values, and `openbot-terminal config show` shows the effective configuration.
 
-| Opción | Por defecto | Qué hace |
+| Option | Default | What it does |
 | --- | --- | --- |
-| `intervalMs` | `1000` | Cada cuánto se consulta el estado (250 a 60000). |
-| `layout` | `auto` | `auto`, `dashboard` o `single`. `auto` decide por el ancho. |
-| `sidebarWidth` | `30` | Ancho del panel de agentes (18 a 60). |
-| `theme` | `default` | `default`, `contrast` o `mono`. |
-| `color` | `true` | `false` quita los colores. `NO_COLOR=1` también. |
-| `colors` | `{}` | Colores por rol, por ejemplo `{"working": "cyan"}`. |
-| `glyphs` | ver ejemplo | Los símbolos que muestran el estado. |
-| `labels` | ver ejemplo | Los textos de la interfaz. |
-| `osc.enabled` | `true` | `false` no emite OSC 7501. |
-| `osc.app` | `openbot` | Identificador del programa en los registros. |
-| `osc.title` | `""` | Etiqueta del registro raíz. Vacío usa el nombre del agente o "OpenBot". |
-| `osc.agents` | `true` | `false` emite solo el registro raíz, sin un registro por agente. |
-| `keys` | ver ejemplo | Las teclas de la interfaz. |
-| `transcriptLimit` | `200` | Cuántos mensajes se guardan (20 a 2000). |
-| `readonly` | `false` | `true` no envía mensajes ni responde preguntas o permisos. |
+| `intervalMs` | `1000` | Time between status requests (250 to 60000). |
+| `layout` | `auto` | `auto`, `dashboard`, or `single`. `auto` selects by width. |
+| `sidebarWidth` | `30` | Agent panel width (18 to 60). |
+| `theme` | `default` | `default`, `contrast`, or `mono`. |
+| `color` | `true` | `false` removes colors. `NO_COLOR=1` also removes them. |
+| `language` | `en` | Interface language: `en` or `es`. |
+| `colors` | `{}` | Colors by role, for example `{"working": "cyan"}`. |
+| `glyphs` | see example | Symbols that show the state. |
+| `labels` | see example | Interface text. |
+| `osc.enabled` | `true` | `false` does not emit OSC 7501. |
+| `osc.app` | `openbot` | Program identifier in the records. |
+| `osc.title` | `""` | Root record title. An empty value uses the agent name or "OpenBot". |
+| `osc.agents` | `true` | `false` emits only the root record, without one record per agent. |
+| `keys` | see example | Interface keys. |
+| `transcriptLimit` | `200` | Number of messages to keep (20 to 2000). |
+| `readonly` | `false` | `true` does not send messages or answer questions or permissions. |
 
-Un ejemplo completo está en [`config.example.json`](config.example.json).
+A complete example is in [`config.example.json`](config.example.json).
 
-Las opciones desconocidas o con el tipo equivocado no rompen el cliente: se
-avisa por la salida de error y se usa el valor por defecto.
+Unknown options or options with the wrong type do not break the client. The
+client writes a warning to standard error and uses the default value.
 
 ## OSC 7501
 
-El cliente escribe secuencias OSC 7501 para que la terminal sepa qué está
-haciendo cada agente.
+The client writes OSC 7501 sequences so the terminal knows what each agent
+does.
 
-| Estado de OpenBot | Registro OSC | Notas |
+| OpenBot state | OSC record | Notes |
 | --- | --- | --- |
-| `ready` | `idle` | `msg=Listo para trabajar` |
-| `working` | `working` | `msg=Trabajando` |
-| `queued` | `working` | `msg=En cola (N)` |
-| `needs-person` por un permiso | `blocked` con `kind=permission` | `msg=Permiso: <comando>` |
-| `needs-person` por una pregunta | `blocked` con `kind=question` | `msg=Pregunta: <texto>` |
-| `needs-person` por el navegador | `blocked` con `kind=permission` | `msg=Requiere acción en OpenBot (navegador)` |
-| Turno terminado | `done` | `msg` con la última respuesta |
-| Entrega fallida | `error` | `msg` con el motivo |
+| `ready` | `idle` | `msg=Ready to work` |
+| `working` | `working` | `msg=Working` |
+| `queued` | `working` | `msg=Queued (N)` |
+| `needs-person` for a permission | `blocked` with `kind=permission` | `msg=Permission: <command>` |
+| `needs-person` for a question | `blocked` with `kind=question` | `msg=Question: <text>` |
+| `needs-person` for the browser | `blocked` with `kind=permission` | `msg=Needs browser action in OpenBot` |
+| Turn finished | `done` | `msg` with the last answer |
+| Failed delivery | `error` | `msg` with the reason |
 
-En el modo de panel hay un registro raíz (el estado agregado de todos los
-agentes) y un registro hijo por agente (`id=ag-<hash>`). El registro raíz lleva
-`app=openbot`; los hijos lo heredan. En el modo `watch` hay un solo registro
-raíz con `title=OpenBot · <agente>`.
+With the Spanish interface (`--lang es`), these messages use Spanish text.
 
-Al salir, el cliente envía `state=clear` para borrar los registros.
+In panel mode, there is one root record (the aggregate state of all agents)
+and one child record per agent (`id=ag-<hash>`). The root record has
+`app=openbot`, and the children inherit it. In `watch` mode, there is one root
+record with `title=OpenBot · <agent>`.
 
-Detalles que importan:
+On exit, the client sends `state=clear` to delete the records.
 
-- El cliente no hace *feature detection*: manda los registros sin preguntar,
-  como permite el protocolo.
-- Los registros que no cambian no se repiten.
-- `msg` y `title` van en base64, sin caracteres de control.
-- Los identificadores de agente se hashean a 10 caracteres porque el protocolo
-  limita cada segmento a 32 bytes.
-- Las preguntas *detached* (las que no bloquean el turno) no bloquean el
-  cliente ni abren el panel solas: se ven con `Ctrl+G`.
+Important details:
 
-### Comprobación manual
+- The client does not use feature detection. It sends the records without
+  asking, as the protocol permits.
+- The client does not repeat records that did not change.
+- `msg` and `title` use base64 and contain no control characters.
+- Agent identifiers are hashed to 10 characters because the protocol limits
+  each segment to 32 bytes.
+- *Detached* questions (questions that do not block the turn) do not block the
+  client and do not open the panel alone. Use `Ctrl+G` to see them.
+
+### Manual check
 
 ```sh
 openbot-terminal osc --once --force-osc | cat -v
 ```
 
-## Historial de la conversación
+## Conversation history
 
-En un servidor remoto, el cliente lee el historial con
-`GET /v1/agents/:agentId/conversation-page` y recorre las páginas anteriores
-hasta el límite de mensajes de la configuración. Las preguntas y los permisos
-pendientes salen del estado de los agentes que envía el servidor.
+On a remote server, the client reads history with
+`GET /v1/agents/:agentId/conversation-page` and requests older pages up to the
+message limit in the configuration. Pending questions and permissions come from
+the agent state that the server sends.
 
-En modo local, el cliente usa `GET /v1/agents/:agentId/conversation?limit=N`
-si el servidor la expone. Si no existe, no falla: usa solo la conversación de
-esta sesión y avisa con una línea tenue arriba del chat. Lo que se ve entonces
-es lo que se escribió y lo que devolvió cada entrega, no el historial completo.
+In local mode, the client uses
+`GET /v1/agents/:agentId/conversation?limit=N` if the server provides it. If the
+route does not exist, the client does not fail. It uses only the conversation
+from this session and shows a dim line above the chat. In that case, you see
+what you sent and what each delivery returned, not the full history.
 
-## Problemas frecuentes
+## Common problems
 
-**"OpenBot no está corriendo, o ningún agente tiene Local scripts activado".**
-Faltan los archivos `url` y `token` en la carpeta de automatización. Abrí
-OpenBot y activá Local scripts en el agente.
+**"OpenBot is not running, or no agent has Local scripts enabled".**
+The `url` and `token` files are missing from the automation folder. Open OpenBot
+and enable Local scripts for the agent.
 
-**"No hay agentes con Local scripts activados".**
-La API responde, pero la lista de agentes está vacía.
+**"No agents have Local scripts enabled".**
+The API responds, but the agent list is empty.
 
-**La terminal no muestra el estado.**
-Comprobá que la terminal soporte OSC 7501 (Herdr y Rex sí). Con tmux, las
-secuencias OSC no salen del multiplexor.
+**The terminal does not show the state.**
+Check that the terminal supports OSC 7501 (Herdr and Rex do). With tmux, the OSC
+sequences do not leave the multiplexer.
 
-**El chat sale cortado.**
-El panel calcula el ancho de la lista de agentes. Bajalo con
-`--sidebar-width 22` o poné `layout: "single"`.
+**The chat is cut off.**
+The panel calculates the agent list width. Decrease it with
+`--sidebar-width 22` or set `layout: "single"`.
 
-**Se ve "Tu versión de OpenBot no expone el historial".**
-Esperado: falta la ruta de lectura de la conversación.
+**"Your version of OpenBot does not expose this agent's history".**
+This is expected when the conversation read route is missing.
 
-**El cliente no escribe nada en la salida estándar.**
-`status` y `osc` escriben en la salida estándar; los avisos de configuración
-van a la salida de error.
+**The client writes nothing to standard output.**
+`status` and `osc` write to standard output. Configuration warnings go to
+standard error.
 
-## Pruebas
+**A clipboard error occurs.**
+Install the clipboard tool for your system (`wl-paste`, `xclip`, or
+`pngpaste`). In local mode, screenshot attach is not supported.
+
+## Tests
 
 ```sh
-node --test "test/*.test.mjs"
+node --test test/*.test.mjs
 node --test poc/remote-transport.test.mjs
 ```
 
-Las pruebas usan un servidor falso de Local scripts y una red falsa de cuentas,
-Signal, relay y host remoto, así que no necesitan OpenBot corriendo. Hay pruebas
-unitarias y una prueba de integración con pseudo terminal que verifica la
-pantalla alternativa, las teclas y los registros OSC. La prueba de pseudo
-terminal necesita que `node` esté en el `PATH`.
+The tests use a fake Local scripts server and a fake account, Signal, relay, and
+remote host network. They do not need a running OpenBot. The suite has unit
+tests, remote upload tests, clipboard tests, locale tests, and a pseudo-terminal
+integration test that checks the alternate screen, the keys, and the OSC
+records. The pseudo-terminal test needs `node` in `PATH`.
 
-## Licencia
+## License
 
-PolyForm Noncommercial 1.0.0, igual que el resto de OpenBot.
+PolyForm Noncommercial 1.0.0, the same as the rest of OpenBot.

@@ -79,7 +79,7 @@ test("login, verify, hosts and probe work end to end against the fake OpenBot", 
 
   const loginLogs = [];
   await run(["login", ACCOUNT_EMAIL], (line) => loginLogs.push(line));
-  assert(loginLogs.some((line) => line.includes(`Código enviado a ${ACCOUNT_EMAIL}`)));
+  assert(loginLogs.some((line) => line.includes(`Code sent to ${ACCOUNT_EMAIL}`)));
   const pending = JSON.parse(await readFile(authFile, "utf8"));
   assert.equal(pending.email, ACCOUNT_EMAIL);
   assert.equal(typeof pending.challengeId, "string");
@@ -89,7 +89,7 @@ test("login, verify, hosts and probe work end to end against the fake OpenBot", 
   await assert.rejects(() => run(["verify", "000000"], () => {}), /invalid_code/u);
   const verifyLogs = [];
   await run(["verify", LOGIN_CODE], (line) => verifyLogs.push(line));
-  assert(verifyLogs.some((line) => line.includes("Sesión iniciada")));
+  assert(verifyLogs.some((line) => line.includes("Signed in as")));
   const signedIn = JSON.parse(await readFile(authFile, "utf8"));
   assert.equal(signedIn.sessionToken, SESSION_TOKEN);
   assert.equal(signedIn.user.email, ACCOUNT_EMAIL);
@@ -104,13 +104,13 @@ test("login, verify, hosts and probe work end to end against the fake OpenBot", 
   await run(["probe", "--host", HOST_NAME, "--agent", "Desarrollador"], (line) => probeLogs.push(line));
   assert.deepEqual(fakeErrors, []);
   const output = probeLogs.join("\n");
-  assert.match(output, /Servidor: Servidor de prueba/u);
-  assert.match(output, /Relay cifrado: OK/u);
-  assert.match(output, /Autenticación Team API: OK \(firma del servidor verificada\)/u);
-  assert.match(output, /Compatibilidad: HTTP 200, app 0\.96\.9-test/u);
-  assert.match(output, /Agentes visibles: 2/u);
-  assert.match(output, /Conversación de Desarrollador: revisión 42, 2 mensajes recientes/u);
-  assert.match(output, /Prueba de concepto completada\./u);
+  assert.match(output, /Server: Servidor de prueba/u);
+  assert.match(output, /Encrypted relay: OK/u);
+  assert.match(output, /Team API authentication: OK \(server signature verified\)/u);
+  assert.match(output, /Compatibility: HTTP 200, app 0\.96\.9-test/u);
+  assert.match(output, /Visible agents: 2/u);
+  assert.match(output, /Conversation for Desarrollador: revision 42, 2 recent messages/u);
+  assert.match(output, /Proof of concept complete\./u);
 
   assert.equal(harness.state.signalHello?.teamRelay, true);
   assert.equal(harness.state.relayRequests, 1);
@@ -151,7 +151,7 @@ test("probe reports a host that does not offer the team relay", async (t) => {
 
   await assert.rejects(
     () => run(["probe", "--host", HOST_NAME], () => {}),
-    /no ofrece el relay team-relay-v1/u,
+    /does not offer the team-relay-v1 relay/u,
   );
   assert.deepEqual(fakeErrors, []);
   assert.equal(harness.state.relayRequests, 1);

@@ -3,6 +3,7 @@ import { writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { KeyParser } from "./keys.mjs";
 import { renderFrame } from "./render.mjs";
+import { defaultTranslator } from "./i18n.mjs";
 
 const ENTER_ALT_SCREEN = "\x1b[?1049h";
 const LEAVE_ALT_SCREEN = "\x1b[?1049l";
@@ -27,9 +28,10 @@ function safeSyncWrite(text) {
  * @returns {Promise<number>} exit code
  */
 export function runTui(app, { input = process.stdin, output = process.stdout, syncWrite = safeSyncWrite } = {}) {
+  const t = app.t ?? defaultTranslator();
   return new Promise((resolve, reject) => {
     if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== "function" || typeof input.on !== "function") {
-      reject(new Error("La interfaz interactiva necesita una terminal (TTY). Para scripts usá `status` u `osc`."));
+      reject(new Error(t("tui.needsTty")));
       return;
     }
 
@@ -62,7 +64,7 @@ export function runTui(app, { input = process.stdin, output = process.stdout, sy
       try {
         frame = renderFrame(app.view(), columns, rows);
       } catch (error) {
-        frame = { lines: [`Error al dibujar: ${error instanceof Error ? error.message : String(error)}`], cursor: null };
+        frame = { lines: [t("tui.drawError", { message: error instanceof Error ? error.message : String(error) })], cursor: null };
       }
       let out = "";
       if (!prevLines || prevLines.length !== rows) {
@@ -103,7 +105,7 @@ export function runTui(app, { input = process.stdin, output = process.stdout, sy
         app.handleKey(token);
       } catch (error) {
         app.toast = {
-          text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+          text: t("tui.error", { message: error instanceof Error ? error.message : String(error) }),
           tone: "error",
           expiresAt: Date.now() + 4000,
         };

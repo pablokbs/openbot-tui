@@ -4,6 +4,7 @@
   "sidebarWidth": 30,
   "theme": "default",
   "color": true,
+  "language": "en",
   "colors": {
     "working": "yellow",
     "ready": "green",
@@ -17,12 +18,12 @@
   },
   "labels": {
     "title": "OpenBot Terminal",
-    "ready": "listo",
-    "working": "trabajando",
-    "queued": "en cola",
-    "needs-person": "espera",
-    "connected": "conectado",
-    "disconnected": "sin conexión"
+    "ready": "ready",
+    "working": "working",
+    "queued": "queued",
+    "needs-person": "waiting",
+    "connected": "connected",
+    "disconnected": "disconnected"
   },
   "osc": {
     "enabled": true,

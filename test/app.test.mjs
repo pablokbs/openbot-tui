@@ -126,7 +126,7 @@ test("initial poll builds the dashboard, reads history and emits root plus child
   assert.equal(view.historySupported, true);
   assert.equal(view.messages.length, 2);
   assert.equal(view.messages[0].role, "user");
-  assert.equal(view.messages[0].label, "Tú");
+  assert.equal(view.messages[0].label, "You");
   assert.equal(view.messages[1].role, "assistant");
   assert.equal(view.messages[1].label, "Ada");
   assert.equal(view.messages[1].streaming, true);
@@ -139,7 +139,7 @@ test("initial poll builds the dashboard, reads history and emits root plus child
   assert.deepEqual(records[0], {
     state: "blocked",
     kind: "permission",
-    msg: "Rex: Permiso: npm test",
+    msg: "Rex: Permission: npm test",
     app: "openbot",
     title: "OpenBot",
   });
@@ -147,7 +147,7 @@ test("initial poll builds the dashboard, reads history and emits root plus child
     state: "working",
     id: recordIdForAgent(ada.id),
     title: "Ada",
-    msg: "Trabajando",
+    msg: "Working",
   });
   // Child records inherit `app` from the root record, so they do not repeat it.
   assert.equal(records[1].app, undefined);
@@ -185,10 +185,10 @@ test("initial poll builds the dashboard, reads history and emits root plus child
   assert.equal(tail.length, 2);
   assert.equal(tail[0].id, undefined);
   assert.equal(tail[0].state, "done");
-  assert.equal(tail[0].msg, "2 terminaron");
+  assert.equal(tail[0].msg, "2 finished");
   assert.equal(tail[1].id, recordIdForAgent(rex.id));
   assert.equal(tail[1].state, "done");
-  assert.equal(tail[1].msg, "Tarea terminada");
+  assert.equal(tail[1].msg, "Task finished");
 });
 
 test("sending a message echoes it, reconciles with server history and does not duplicate", async (t) => {
@@ -258,7 +258,7 @@ test("a failed send restores the text, shows a failed echo, and a retry replaces
   assert.equal(app.sending, false);
   assert.equal(app.input.text, "Fallará");
   assert.equal(app.input.cursor, "Fallará".length);
-  assert.match(app.toast.text, /No se pudo enviar: provider down/u);
+  assert.match(app.toast.text, /Could not send: provider down/u);
   assert.equal(app.toast.tone, "error");
   const failedView = app.view();
   const failed = failedView.messages.find((row) => row.role === "user");
@@ -298,7 +298,7 @@ test("empty, whitespace and readonly sends do nothing", async (t) => {
   second.app.insertText("no se envía");
   await second.app.submitMessage();
   assert.equal(second.app.input.text, "no se envía");
-  assert.match(second.app.toast.text, /solo lectura/u);
+  assert.match(second.app.toast.text, /Read-only mode/u);
   assert.equal(fake.requestsTo("POST", /\/messages$/u).length, 0);
 });
 
@@ -356,11 +356,11 @@ test("without the conversation route, completed and failed deliveries fill the l
   assert.equal(failed.msg, "Se cayó el modelo");
   assert.equal(app.metas.get(ada.id).error, "Se cayó el modelo");
   assert.equal(app.metas.get(ada.id).completed, false);
-  assert.match(app.toast.text, /falló: Se cayó el modelo/u);
+  assert.match(app.toast.text, /failed: Se cayó el modelo/u);
   view = app.view();
   const system = view.messages.find((row) => row.role === "system");
-  assert.match(system.text, /La tarea de Ada terminó con error: Se cayó el modelo/u);
-  assert.equal(system.label, "Sistema");
+  assert.match(system.text, /The task for Ada ended with an error: Se cayó el modelo/u);
+  assert.equal(system.label, "System");
 
   // Success after an error clears it.
   app.insertText("De nuevo");
@@ -382,7 +382,7 @@ test("cancelled and interrupted deliveries use readable messages", async (t) => 
   ada.deliveries[0].status = "cancelled";
   ada.status = "ready";
   await app.pollOnce();
-  assert.equal(decodeFrame(frames.at(-1)).msg, "La tarea fue cancelada");
+  assert.equal(decodeFrame(frames.at(-1)).msg, "The task was cancelled");
 
   app.insertText("Interrumpible");
   await app.submitMessage();
@@ -390,7 +390,7 @@ test("cancelled and interrupted deliveries use readable messages", async (t) => 
   ada.deliveries[1].status = "interrupted";
   ada.status = "ready";
   await app.pollOnce();
-  assert.equal(decodeFrame(frames.at(-1)).msg, "La tarea fue interrumpida");
+  assert.equal(decodeFrame(frames.at(-1)).msg, "The task was interrupted");
 
   app.insertText("Sin respuesta");
   await app.submitMessage();
@@ -399,7 +399,7 @@ test("cancelled and interrupted deliveries use readable messages", async (t) => 
   ada.deliveries[2].answer = null;
   ada.status = "ready";
   await app.pollOnce();
-  assert.equal(app.metas.get(ada.id).doneMessage, "Tarea terminada");
+  assert.equal(app.metas.get(ada.id).doneMessage, "Task finished");
   assert.equal(decodeFrame(frames.at(-1)).state, "done");
 });
 
@@ -453,7 +453,7 @@ test("prompt flow: choose, advance, multi-select and answer", async (t) => {
 
   // Enter with no picks shows a hint and sends nothing.
   app.handleKey(key("enter"));
-  assert.match(app.toast.text, /al menos una opción/u);
+  assert.match(app.toast.text, /Choose at least one option/u);
   assert.equal(fake.agent(ada.id).answers, undefined);
 
   app.handleKey(ch(" "));
@@ -472,7 +472,7 @@ test("prompt flow: choose, advance, multi-select and answer", async (t) => {
   });
   await waitFor(() => app.promptSession === null, "prompt closed");
   assert.equal(app.dismissedPrompts.size, 0);
-  assert.equal(app.toast.text, "Respuesta enviada.");
+  assert.equal(app.toast.text, "Answer sent.");
   await settle(app);
   assert.equal(app.view().prompt, null);
   assert.equal(decodeFrame(frames.at(-1)).state, "working");
@@ -519,7 +519,7 @@ test("a failed prompt answer keeps the prompt and allows a retry", async (t) => 
   await waitFor(() => app.promptSession?.qIndex === 1, "second question");
   app.handleKey(ch("1"));
   await waitFor(() => app.toast?.tone === "error", "error toast");
-  assert.match(app.toast.text, /No se pudo responder: prompt answer failed/u);
+  assert.match(app.toast.text, /Could not answer: prompt answer failed/u);
   assert.equal(app.promptSession.qIndex, 1, "stays on the question that failed");
   assert.equal(app.promptSession.submitting, false);
   assert.deepEqual(app.promptSession.answers, { one: ["A"] });
@@ -546,7 +546,7 @@ test("typed prompt answers support editing, newlines and multi-line lists", asyn
 
   // Empty Enter shows a hint.
   app.handleKey(key("enter"));
-  assert.match(app.toast.text, /Escribí una respuesta/u);
+  assert.match(app.toast.text, /Type an answer/u);
   type(app, "abc");
   app.handleKey(key("left"));
   app.handleKey(ch("X"));
@@ -579,7 +579,7 @@ test("typed prompt answers support editing, newlines and multi-line lists", asyn
 
   // Typed multi-select: one option per line, with optional dashes.
   app.handleKey(key("enter"));
-  assert.match(app.toast.text, /Escribí una respuesta antes de enviar/u);
+  assert.match(app.toast.text, /Type an answer before sending/u);
   type(app, "- Lunes");
   app.handleKey(key("ctrl+j"));
   type(app, "Martes");
@@ -610,7 +610,7 @@ test("prompts that require OpenBot can be postponed and reopened, but not answer
   assert.equal(root.state, "blocked");
   assert.equal(root.kind, "question");
   app.handleKey(key("enter"));
-  assert.match(app.toast.text, /solo se puede responder desde OpenBot/u);
+  assert.match(app.toast.text, /can only be answered from OpenBot/u);
   assert.equal(fake.requestsTo("POST", /\/answer$/u).length, 0);
   app.handleKey(key("escape"));
   view = app.view();
@@ -670,13 +670,13 @@ test("readonly mode blocks prompt and approval answers", async (t) => {
   // Approvals have priority over prompts in the UI.
   assert.equal(app.view().approval.requestId, "ro-approval");
   app.handleKey(ch("a"));
-  assert.match(app.toast.text, /solo lectura/u);
+  assert.match(app.toast.text, /Read-only mode/u);
   assert.equal(fake.requestsTo("POST", /\/approvals\/ro-approval\/respond$/u).length, 0);
   app.handleKey(key("escape"));
   assert.equal(app.view().prompt.requestId, "ro-prompt");
   app.handleKey(ch("1"));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.match(app.toast.text, /solo lectura/u);
+  assert.match(app.toast.text, /Read-only mode/u);
   assert.equal(fake.requestsTo("POST", /\/prompts\/ro-prompt\/answer$/u).length, 0);
   assert.equal(fake.agent(ada.id).answers, undefined);
 });
@@ -723,7 +723,7 @@ test("approval flow: accept, decline, postpone, failure and key blocking", async
   fake.approvalFailures = 1;
   app.handleKey(ch("A"));
   await waitFor(() => app.toast?.tone === "error", "approval error toast");
-  assert.match(app.toast.text, /No se pudo responder el permiso: approval failed/u);
+  assert.match(app.toast.text, /Could not answer the permission: approval failed/u);
   await settle(app);
   assert.equal(app.view().approval.requestId, "appr-1");
   assert.equal(ada.decisions, undefined);
@@ -732,7 +732,7 @@ test("approval flow: accept, decline, postpone, failure and key blocking", async
   await waitFor(() => ada.decisions?.length === 1, "approval accepted");
   assert.deepEqual(ada.decisions[0], { requestId: "appr-1", decision: "accept" });
   await waitFor(() => app.view().approval === null, "approval closed");
-  assert.equal(app.toast.text, "Permiso aprobado.");
+  assert.equal(app.toast.text, "Permission approved.");
   await settle(app);
   assert.equal(app.derived.get(ada.id), "working");
   assert.equal(decodeFrame(frames.at(-1)).state, "working");
@@ -746,7 +746,7 @@ test("approval flow: accept, decline, postpone, failure and key blocking", async
   await waitFor(() => ada.decisions?.length === 2, "approval declined");
   assert.deepEqual(ada.decisions[1], { requestId: "appr-2", decision: "decline" });
   await waitFor(() => app.view().approval === null, "approval closed");
-  assert.equal(app.toast.text, "Permiso rechazado.");
+  assert.equal(app.toast.text, "Permission rejected.");
 });
 
 test("Tab and Shift+Tab cycle agents in single mode and update OSC", async (t) => {
@@ -768,7 +768,7 @@ test("Tab and Shift+Tab cycle agents in single mode and update OSC", async (t) =
   await settle(app);
   const rexFrame = decodeFrame(frames.at(-1));
   assert.equal(rexFrame.state, "blocked");
-  assert.equal(rexFrame.msg, "Permiso: make");
+  assert.equal(rexFrame.msg, "Permission: make");
   assert.equal(rexFrame.title, "OpenBot · Rex");
   assert.equal(rexFrame.id, undefined);
   assert.ok(frames.length > before);
@@ -785,9 +785,9 @@ test("Tab and Shift+Tab cycle agents in single mode and update OSC", async (t) =
 
   // No pending requests: the shortcuts only show a hint.
   app.handleKey(key("ctrl+g"));
-  assert.match(app.toast.text, /No hay preguntas pendientes/u);
+  assert.match(app.toast.text, /No pending questions/u);
   app.handleKey(key("ctrl+a"));
-  assert.match(app.toast.text, /No hay permisos pendientes/u);
+  assert.match(app.toast.text, /No pending permissions/u);
 });
 
 test("temporary agent disappearance and late arrival follow agentRef in watch mode", async (t) => {
@@ -1126,4 +1126,100 @@ test("quit keys call the quit handler and input editing stops after submit while
   await settle(app);
   assert.equal(fake.requestsTo("POST", /\/messages$/u).length, 1);
   assert.equal(fake.agent("agent-aaaa").messages.filter((message) => message.author === "user").length, 1);
+});
+
+test("Ctrl+V attaches a clipboard screenshot and sends it with the message", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  const ada = fake.addAgent({ ...AGENT_A, status: "ready" });
+  const base = new OpenBotApi({ directory: fake.directory });
+  const uploads = [];
+  const sends = [];
+  const api = {
+    supportsDelivery: false,
+    listAgents: (...args) => base.listAgents(...args),
+    getPending: (...args) => base.getPending(...args),
+    getConversation: (...args) => base.getConversation(...args),
+    uploadAttachment: async (file) => {
+      uploads.push(file);
+      return {
+        id: "att-1",
+        name: file.name,
+        size: file.bytes.length,
+        kind: "image",
+        mimeType: file.mimeType,
+      };
+    },
+    sendMessage: async (...args) => {
+      sends.push(args);
+      return { messageId: "message-sent-1", deliveries: [] };
+    },
+  };
+  const { app } = makeHarness(t, fake, { api });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  app.readClipboardImage = async () => ({
+    name: "screenshot-20261228-120000.png",
+    mimeType: "image/png",
+    bytes: png,
+    size: png.length,
+  });
+  await app.start();
+  assert.equal(app.handleKey(key("ctrl+v")), true);
+  await waitFor(() => app.pendingAttachments.length === 1, "clipboard attachment");
+  assert.equal(app.pendingAttachments[0].name, "screenshot-20261228-120000.png");
+  assert.match(app.toast.text, /Screenshot attached: screenshot-20261228-120000\.png/u);
+  assert.equal(app.view().attachments.length, 1);
+
+  app.handleKey(key("enter"));
+  await waitFor(() => sends.length === 1 && !app.sending, "message send");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].name, "screenshot-20261228-120000.png");
+  assert.equal(uploads[0].mimeType, "image/png");
+  assert.deepEqual(uploads[0].bytes, png);
+  assert.equal(sends[0][0], ada.id);
+  assert.equal(sends[0][1], "");
+  assert.deepEqual(sends[0][3], { attachmentDraftIds: ["att-1"] });
+  assert.equal(app.pendingAttachments.length, 0);
+});
+
+test("Ctrl+V with empty input keeps the screenshot pending and Backspace removes it", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  fake.addAgent({ ...AGENT_A, status: "ready" });
+  const { app } = makeHarness(t, fake);
+  app.readClipboardImage = async () => ({
+    name: "shot.png",
+    mimeType: "image/png",
+    bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    size: 8,
+  });
+  await app.start();
+  app.handleKey(key("ctrl+v"));
+  await waitFor(() => app.pendingAttachments.length === 1, "clipboard attachment");
+  app.handleKey(key("backspace"));
+  assert.equal(app.pendingAttachments.length, 0);
+  assert.match(app.toast.text, /Attachment removed: shot\.png/u);
+});
+
+test("local mode rejects a pasted screenshot with a clear error", async (t) => {
+  const fake = await startFakeOpenBot();
+  t.after(() => fake.stop());
+  fake.addAgent({ ...AGENT_A, status: "ready" });
+  const { app } = makeHarness(t, fake);
+  app.readClipboardImage = async () => ({
+    name: "shot.png",
+    mimeType: "image/png",
+    bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    size: 8,
+  });
+  await app.start();
+  app.handleKey(key("ctrl+v"));
+  await waitFor(() => app.pendingAttachments.length === 1, "clipboard attachment");
+  app.insertText("look");
+  app.handleKey(key("enter"));
+  await waitFor(() => !app.sending && app.toast && /upload/iu.test(app.toast.text), "upload error");
+  assert.match(app.toast.text, /Could not upload the image:.*remote mode/iu);
+  // The message and attachment come back so the user can retry in remote mode.
+  assert.equal(app.input.text, "look");
+  assert.equal(app.pendingAttachments.length, 1);
 });
