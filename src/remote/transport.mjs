@@ -17,6 +17,7 @@ import {
 } from "node:crypto";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { defaultTranslator } from "../i18n.mjs";
+import { decryptChaCha20Poly1305, encryptChaCha20Poly1305 } from "./chacha20-poly1305.mjs";
 
 const CHANNELS = ["rpc", "events", "files", "desktop", "egress"];
 const ACK = 255;
@@ -41,6 +42,13 @@ const ASSEMBLY_IDLE_MS = 30_000;
 const HKDF_CONTEXT = "openbot-team-relay-v1";
 const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 const X25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
+
+let nativeChaCha20Poly1305 = true;
+try {
+  createCipheriv("chacha20-poly1305", Buffer.alloc(32), Buffer.alloc(12), { authTagLength: TAG_BYTES });
+} catch {
+  nativeChaCha20Poly1305 = false;
+}
 
 export function base64url(bytes) {
   return Buffer.from(bytes).toString("base64url");
@@ -107,14 +115,18 @@ class Direction {
   }
 
   encrypt(plaintext) {
-    const cipher = createCipheriv("chacha20-poly1305", this.key, this.#nonce(), { authTagLength: TAG_BYTES });
+    const nonce = this.#nonce();
+    if (!nativeChaCha20Poly1305) return encryptChaCha20Poly1305(this.key, nonce, plaintext);
+    const cipher = createCipheriv("chacha20-poly1305", this.key, nonce, { authTagLength: TAG_BYTES });
     const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     return Buffer.concat([body, cipher.getAuthTag()]);
   }
 
   decrypt(record) {
     if (record.length < TAG_BYTES + 1) throw new Error("Relay record is too short.");
-    const decipher = createDecipheriv("chacha20-poly1305", this.key, this.#nonce(), { authTagLength: TAG_BYTES });
+    const nonce = this.#nonce();
+    if (!nativeChaCha20Poly1305) return decryptChaCha20Poly1305(this.key, nonce, record);
+    const decipher = createDecipheriv("chacha20-poly1305", this.key, nonce, { authTagLength: TAG_BYTES });
     decipher.setAuthTag(record.subarray(-TAG_BYTES));
     return Buffer.concat([decipher.update(record.subarray(0, -TAG_BYTES)), decipher.final()]);
   }
