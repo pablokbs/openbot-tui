@@ -516,7 +516,7 @@ test("thinking renders as a compact dim block, separate from final answers", () 
   });
   const frame = renderFrame(view, 100, 30);
   const text = plain(frame.lines).join("\n");
-  assert.match(text, /⋯ Thinking · typing…/u);
+  assert.match(text, /⋯ Thinking · 2 lines · typing…/u);
   assert.match(text, /First thought/u);
   assert.match(text, /Second thought/u);
   assert.match(text, /◆ Desarrollador/u);
@@ -526,6 +526,37 @@ test("thinking renders as a compact dim block, separate from final answers", () 
   assert.ok(finalLine.includes("\x1b[1m"));
   // The thinking paragraph is more compact than a regular message heading.
   assert.ok(!frame.lines.some((line) => stripAnsi(line).includes("◆ Desarrollador · typing")));
+});
+
+test("thinking follows only the tail of long commentary inside a fixed window", () => {
+  const lines = Array.from({ length: 40 }, (_, index) => `Thought ${index + 1}`);
+  const view = makeView({
+    messages: [
+      {
+        id: "thinking:turn-1",
+        kind: "thinking",
+        role: "assistant",
+        label: "Desarrollador",
+        text: lines.join("\n"),
+        items: lines,
+        streaming: true,
+      },
+    ],
+  });
+  const frame = renderFrame(view, 100, 30);
+  const text = plain(frame.lines).join("\n");
+  assert.match(text, /⋯ Thinking · 40 lines · typing…/u);
+  assert.match(text, /Thought 40/u);
+  assert.match(text, /Thought 37/u);
+  assert.doesNotMatch(text, /Thought 1\b/u);
+  assert.doesNotMatch(text, /Thought 36\b/u);
+  // Header plus at most four tail lines of thinking inside the chat pane.
+  const paneLines = frame.lines.map((line) => stripAnsi(line).split("│").pop() ?? "");
+  const thinkingStart = paneLines.findIndex((line) => line.includes("⋯ Thinking"));
+  const visible = paneLines.slice(thinkingStart + 1, thinkingStart + 6).filter((line) => line.trim() !== "");
+  assert.equal(visible.length, 4);
+  assert.equal(visible[0].trim(), "Thought 37");
+  assert.equal(visible[3].trim(), "Thought 40");
 });
 
 test("attachments render under their message and in the input", () => {

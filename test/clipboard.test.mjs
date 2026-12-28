@@ -93,3 +93,73 @@ test("readClipboardImage reports unsupported Linux systems", async () => {
     (error) => error instanceof ClipboardError && error.code === "unsupported",
   );
 });
+
+function missing(command) {
+  return Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT" });
+}
+
+function appleFailure() {
+  return Object.assign(new Error("osascript exited 1"), { code: 1, stderr: Buffer.from("execution error") });
+}
+
+test("readClipboardImage reads the macOS PNG flavor without pngpaste", async () => {
+  const calls = [];
+  const execFileImpl = async (command, args) => {
+    calls.push([command, ...args]);
+    if (command === "pngpaste") throw missing(command);
+    if (args.includes("the clipboard as «class PNGf»")) {
+      return { stdout: Buffer.from(`«data PNGf${PNG.toString("hex")}»`, "utf8") };
+    }
+    throw appleFailure();
+  };
+  const image = await readClipboardImage({
+    env: {},
+    platform: "darwin",
+    execFileImpl,
+    now: new Date("2026-12-28T10:00:00.000Z"),
+  });
+  assert.equal(image.mimeType, "image/png");
+  assert.deepEqual(image.bytes, PNG);
+  assert.equal(image.name, "screenshot-20261228-100000.png");
+  assert.deepEqual(calls, [["pngpaste", "-"], ["osascript", "-e", "the clipboard as «class PNGf»"]]);
+});
+
+test("readClipboardImage follows a macOS file reference copied in Finder", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "openbot-clip-mac-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "Captura de pantalla 2026-12-25 a la(s) 15.57.15.png");
+  await writeFile(file, PNG);
+  const execFileImpl = async (command, args) => {
+    if (command === "pngpaste") throw missing(command);
+    if (args.includes("the clipboard as «class PNGf»")) throw appleFailure();
+    if (args[1]?.startsWith("POSIX path")) return { stdout: Buffer.from(`${file}\n`, "utf8") };
+    throw appleFailure();
+  };
+  const image = await readClipboardImage({ env: {}, platform: "darwin", execFileImpl });
+  assert.equal(image.mimeType, "image/png");
+  assert.deepEqual(image.bytes, PNG);
+  assert.equal(image.name, "Captura de pantalla 2026-12-25 a la(s) 15.57.15.png");
+});
+
+test("readClipboardImage reports unsupported macOS systems without any reader", async () => {
+  const execFileImpl = async (command) => {
+    throw missing(command);
+  };
+  await assert.rejects(
+    () => readClipboardImage({ env: {}, platform: "darwin", execFileImpl }),
+    (error) => error instanceof ClipboardError && error.code === "unsupported",
+  );
+});
+
+test("readClipboardImage reports an empty macOS clipboard", async () => {
+  const execFileImpl = async (command, args) => {
+    if (command === "pngpaste") return { stdout: Buffer.alloc(0) };
+    if (args.includes("the clipboard as «class PNGf»")) throw appleFailure();
+    if (args[0]?.startsWith("POSIX path")) throw appleFailure();
+    throw appleFailure();
+  };
+  await assert.rejects(
+    () => readClipboardImage({ env: {}, platform: "darwin", execFileImpl }),
+    (error) => error instanceof ClipboardError && error.code === "no_image",
+  );
+});

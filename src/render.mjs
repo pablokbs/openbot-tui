@@ -5,6 +5,9 @@ import { createTranslator, formatBytes, localeFromEnv } from "./i18n.mjs";
 
 const MIN_DASHBOARD_WIDTH = 68;
 const MAX_INPUT_LINES = 4;
+// Thinking rows show the tail of the commentary inside a fixed window so a
+// chatty turn never floods the screen. The header always carries the total.
+const THINKING_VISIBLE_LINES = 4;
 
 function stripControls(text) {
   return String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/gu, "");
@@ -137,14 +140,19 @@ function transcriptLines(view, width, colors, t) {
     const isUser = message.role === "user";
     const thinking = message.kind === "thinking";
     if (thinking) {
-      let suffix = "";
-      if (message.streaming) suffix = ` · ${t("render.typing")}`;
-      else if (message.failed) suffix = ` · ${t("render.notSent")}`;
+      const wrapped = wrapText(stripControls(message.text), Math.max(10, width - 2));
+      const parts = [];
+      if (wrapped.length > 0) parts.push(t("render.thinkingLines", { count: wrapped.length }));
+      if (message.streaming) parts.push(t("render.typing"));
+      else if (message.failed) parts.push(t("render.notSent"));
+      const suffix = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
       out.push("");
       out.push(style(`  ⋯ ${t("render.thinking")}${suffix}`, colors.dim, { dim: true }));
-      const text = stripControls(message.text);
-      const wrapped = wrapText(text, Math.max(10, width - 2));
-      for (const line of wrapped) out.push(style(`  ${line}`, colors.dim, { dim: true }));
+      // Keep the block small: follow the tail of the text inside a fixed
+      // window instead of printing the whole transcript of the turn.
+      for (const line of wrapped.slice(-THINKING_VISIBLE_LINES)) {
+        out.push(style(`  ${line}`, colors.dim, { dim: true }));
+      }
       continue;
     }
     const nameColor = isUser ? colors.user : colors.assistantName;

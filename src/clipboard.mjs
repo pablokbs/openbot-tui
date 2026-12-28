@@ -124,15 +124,57 @@ async function readLinux(execFileImpl, env) {
   return null;
 }
 
+function pngFromAppleFlavor(text) {
+  const match = /«data PNGf([0-9a-fA-F]*)»/u.exec(String(text ?? ""));
+  if (!match || match[1].length < 16) return null;
+  return Buffer.from(match[1], "hex");
+}
+
+async function readMacPngpaste(execFileImpl, env) {
+  // pngpaste converts any image flavor on the clipboard (TIFF included) to PNG.
+  const bytes = await run(execFileImpl, "pngpaste", ["-"], { env });
+  if (bytes.length === 0) return null;
+  return { bytes, mimeType: "image/png" };
+}
+
+async function readMacPngFlavor(execFileImpl, env) {
+  const output = await run(execFileImpl, "osascript", ["-e", "the clipboard as «class PNGf»"], { env });
+  const bytes = pngFromAppleFlavor(output.toString("utf8"));
+  if (!bytes || bytes.length === 0) return null;
+  return { bytes, mimeType: "image/png" };
+}
+
+async function readMacFileUrl(execFileImpl, env) {
+  // Copying a file in Finder puts a file reference on the clipboard, which is
+  // what a terminal normally pastes as a path. Read that file directly.
+  const output = await run(
+    execFileImpl,
+    "osascript",
+    ["-e", "POSIX path of (the clipboard as «class furl»)"],
+    { env },
+  );
+  const path = output.toString("utf8").trim().split(/\r?\n/u)[0];
+  if (!path.startsWith("/")) return null;
+  const bytes = await readFile(path);
+  if (bytes.length === 0) return null;
+  return { bytes, mimeType: null, name: basename(path) };
+}
+
 async function readMac(execFileImpl, env) {
-  try {
-    const bytes = await run(execFileImpl, "pngpaste", ["-"], { env });
-    if (bytes.length > 0) return { bytes, mimeType: "image/png" };
-    return null;
-  } catch (error) {
-    if (!isMissing(error)) throw error;
+  let available = false;
+  for (const reader of [readMacPngpaste, readMacPngFlavor, readMacFileUrl]) {
+    try {
+      const result = await reader(execFileImpl, env);
+      available = true;
+      if (result && result.bytes && result.bytes.byteLength > 0) return result;
+    } catch (error) {
+      if (!isMissing(error)) available = true;
+    }
+  }
+  if (!available) {
     throw new ClipboardError("Install pngpaste to paste screenshots on macOS.", { code: "unsupported" });
   }
+  return null;
 }
 
 async function readWindows(execFileImpl, env) {
@@ -216,7 +258,7 @@ export async function readClipboardImage({
   if (!sniffed) throw new ClipboardError("The clipboard does not contain a supported image.", { code: "no_image" });
   const bytes = Buffer.from(result.bytes);
   return {
-    name: `screenshot-${timestamp(now)}.${sniffed.ext}`,
+    name: result.name || `screenshot-${timestamp(now)}.${sniffed.ext}`,
     mimeType: sniffed.mimeType,
     bytes,
     size: bytes.byteLength,

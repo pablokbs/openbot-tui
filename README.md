@@ -39,7 +39,9 @@ The interface is in English by default. Spanish is available with
   `team-relay-v1`. The client requests an email code. It does not use a password
   or the desktop application keys.
 - For screenshot paste: on Linux, install `wl-paste` (Wayland) or `xclip`
-  (X11). On macOS, install `pngpaste`. On Windows, use PowerShell.
+  (X11). On Windows, use PowerShell. On macOS it works out of the box for a
+  file copied in Finder or an image copied as PNG. `brew install pngpaste`
+  adds support for every clipboard image flavor (TIFF included).
 
 ## Installation
 
@@ -164,8 +166,10 @@ conversation remains.
 ### Thinking and final answers
 
 Assistant `commentary` messages are grouped by turn. The client shows them as one
-compact dim grey `⋯ Thinking` block. Final answers remain normal assistant
-messages. This matches the desktop application projection.
+compact dim grey `⋯ Thinking` block. The block follows the tail of the
+commentary inside a fixed window of four lines, so a chatty turn never floods
+the screen. The header carries the total line count. Final answers remain
+normal assistant messages. This matches the desktop application projection.
 
 ### Screenshot paste
 
@@ -173,6 +177,11 @@ Press `Ctrl+V` in the panel to read an image from the clipboard. The client adds
 it as a pending attachment. Press `Enter` to upload the attachment and send it
 with the message. You can send an image without text. To remove the last pending
 attachment when the input is empty, press `Backspace`.
+
+On macOS, `Ctrl+V` picks the image up in three ways: a file copied in Finder
+(Cmd+C on the screenshot file), an image copied as PNG, or `pngpaste` for any
+clipboard image flavor. A file reference pastes the file itself, so the pending
+attachment keeps the original file name.
 
 Screenshot attach is available in remote mode. The client uploads the image
 over the encrypted relay and sends the attachment draft ID with the message. In
