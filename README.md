@@ -1,5 +1,7 @@
 # openbot-terminal
 
+> Status: alpha. Remote mode is in active testing; flags and keys may change.
+
 Terminal client for OpenBot. It runs in a multiplexer (Herdr, Rex, tmux, or any
 terminal) and shows each agent state, the conversation, and the permissions
 that wait for an answer.
